@@ -10,6 +10,7 @@ from trading_bot.models import (
     BotStatus,
     Balance,
     GridBotConfig,
+    HistoricalCandle,
     InfinityGridBotConfig,
     MarketSnapshot,
     OrderIntent,
@@ -355,29 +356,88 @@ class TradingBotApp:
             return StrategyType.GRID, "Sideways market with elevated volatility — grid ladder catches the chop"
         return StrategyType.REBALANCE, "Steady conditions — rebalance keeps exposure on target with low overhead"
 
-    def compare_strategies(self) -> dict[str, Any]:
-        symbol = self.settings.runtime.symbol
-        snapshot = self.market_data.get_snapshot(symbol)
-        balances = self.exchange_client.fetch_balances()
+    def _historical_snapshot_from_candles(
+        self,
+        candles: list[HistoricalCandle],
+    ) -> MarketSnapshot:
+        first_open = candles[0].open
+        last_close = candles[-1].close
+        high_price = max(candle.high for candle in candles)
+        low_price = min(candle.low for candle in candles)
+        quote_volume = sum(candle.quote_volume for candle in candles)
+        change_pct = ((last_close - first_open) / first_open) * 100 if first_open > 0 else 0.0
+        range_pct = ((high_price - low_price) / first_open) * 100 if first_open > 0 else 0.0
+        trend = "sideways"
+        if change_pct >= 1.0:
+            trend = "bullish"
+        elif change_pct <= -1.0:
+            trend = "bearish"
+        return MarketSnapshot(
+            symbol=self.settings.runtime.symbol,
+            price=round(last_close, 2),
+            change_24h_pct=round(change_pct, 2),
+            volume_24h=round(quote_volume, 2),
+            volatility_24h_pct=round(range_pct, 2),
+            trend=trend,
+        )
 
-        sr: Optional[SupportResistanceResult] = None
+    def _analysis_context(
+        self,
+        *,
+        start_at: Optional[datetime] = None,
+        end_at: Optional[datetime] = None,
+    ) -> tuple[MarketSnapshot, Optional[SupportResistanceResult], bool]:
+        normalized_start = self._normalize_datetime(start_at)
+        normalized_end = self._normalize_datetime(end_at)
+        if normalized_start is None or normalized_end is None:
+            snapshot = self.market_data.get_snapshot(self.settings.runtime.symbol)
+            sr: Optional[SupportResistanceResult] = None
+            try:
+                sr = self.sr_detector.detect(snapshot.price)
+            except Exception:
+                import logging
+
+                logging.getLogger(__name__).exception("[analysis_context] S/R detection failed")
+            return snapshot, sr, False
+
+        candles = self.historical_loader.load_candles(start=normalized_start, end=normalized_end)
+        if not candles:
+            raise ValueError("No historical candles available for the requested analysis window.")
+
+        snapshot = self._historical_snapshot_from_candles(candles)
+        sr = None
         try:
-            sr = self.sr_detector.detect(snapshot.price)
+            sr = self.sr_detector.detect_from_candles(candles, snapshot.price)
         except Exception:
             import logging
 
-            logging.getLogger(__name__).exception("[compare_strategies] S/R detection failed")
+            logging.getLogger(__name__).exception("[analysis_context] Historical S/R detection failed")
+        return snapshot, sr, True
 
-        # Try to use cached LLM recommendation first
-        rec_cache = self._get_cached_recommendation()
-        if rec_cache and rec_cache.recommendation and rec_cache.recommendation.recommended_strategy:
-            try:
-                recommended = StrategyType(rec_cache.recommendation.recommended_strategy)
-                reason = rec_cache.recommendation.rationale or "AI Pilot recommendation based on current market conditions"
-            except ValueError:
-                recommended, reason = self._recommend_strategy(snapshot, sr)
-        else:
+    def compare_strategies(
+        self,
+        *,
+        start_at: Optional[datetime] = None,
+        end_at: Optional[datetime] = None,
+    ) -> dict[str, Any]:
+        snapshot, sr, used_historical_window = self._analysis_context(
+            start_at=start_at,
+            end_at=end_at,
+        )
+        balances = self.exchange_client.fetch_balances()
+
+        if used_historical_window:
             recommended, reason = self._recommend_strategy(snapshot, sr)
+        else:
+            rec_cache = self._get_cached_recommendation()
+            if rec_cache and rec_cache.recommendation and rec_cache.recommendation.recommended_strategy:
+                try:
+                    recommended = StrategyType(rec_cache.recommendation.recommended_strategy)
+                    reason = rec_cache.recommendation.rationale or "AI Pilot recommendation based on current market conditions"
+                except ValueError:
+                    recommended, reason = self._recommend_strategy(snapshot, sr)
+            else:
+                recommended, reason = self._recommend_strategy(snapshot, sr)
 
         sr_data = None
         if sr:
@@ -734,9 +794,10 @@ class TradingBotApp:
         budget_usd: float,
         user_id: str = "demo-user",
         user_name: str = "Demo Trader",
+        start_at: Optional[datetime] = None,
+        end_at: Optional[datetime] = None,
     ) -> dict[str, Any]:
         timestamp = self._timestamp()
-        snapshot = self.market_data.get_snapshot(self.settings.runtime.symbol)
         account_state = self.paper_store.ensure_account(
             user_id=user_id,
             user_name=user_name,
@@ -744,20 +805,19 @@ class TradingBotApp:
         )
         normalized_budget_usd = round(budget_usd, 2)
 
-        sr: Optional[SupportResistanceResult] = None
-        try:
-            sr = self.sr_detector.detect(snapshot.price)
-        except Exception:
-            import logging
-            logging.getLogger(__name__).exception("[build_managed_bot_setup] S/R detection failed")
+        snapshot, sr, used_historical_window = self._analysis_context(
+            start_at=start_at,
+            end_at=end_at,
+        )
 
-        rec_cache = self._get_cached_recommendation()
-        rec = rec_cache.recommendation if rec_cache else None
-
-        if rec is None:
-            rec = self._generate_llm_recommendation(snapshot, sr)
-            if rec:
-                self._rec_cache.save(RecommendationCache(recommendation=rec))
+        rec: Optional[GeneratedRecommendation] = None
+        if not used_historical_window:
+            rec_cache = self._get_cached_recommendation()
+            rec = rec_cache.recommendation if rec_cache else None
+            if rec is None:
+                rec = self._generate_llm_recommendation(snapshot, sr)
+                if rec:
+                    self._rec_cache.save(RecommendationCache(recommendation=rec))
 
         if rec and rec.is_llm_generated:
             config, headline, rationale, highlights = self._build_llm_guided_setup(
@@ -1301,6 +1361,7 @@ class TradingBotApp:
             bot["symbol"],
             since=bot["heartbeatAt"] or bot["createdAt"],
         ) or {
+            "open_price": snapshot.price,
             "low_price": snapshot.price,
             "high_price": snapshot.price,
             "current_price": snapshot.price,
@@ -1309,7 +1370,10 @@ class TradingBotApp:
         if strategy_type is StrategyType.GRID:
             filled_orders = self.paper_store.fill_triggered_grid_orders(
                 bot_id=bot_id,
-                market_price=snapshot.price,
+                open_price=price_window["open_price"],
+                low_price=price_window["low_price"],
+                high_price=price_window["high_price"],
+                current_price=price_window["current_price"],
                 timestamp=self._timestamp(),
             )
         else:

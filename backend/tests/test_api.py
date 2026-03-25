@@ -669,6 +669,81 @@ def test_grid_bot_cycle_fills_buy_limit_after_price_trades_down(monkeypatch, tmp
     assert btc_balance > 0.0
 
 
+def test_grid_bot_cycle_handles_dip_and_rebound_between_polls(monkeypatch, tmp_path) -> None:
+    app = build_app(monkeypatch, tmp_path)
+    snapshot_path = tmp_path / "state" / "market_snapshot.json"
+    app.deposit_paper_funds(150, user_id="user-123", user_name="Test Trader")
+
+    write_shared_snapshot(
+        snapshot_path,
+        MarketSnapshot(
+            symbol="BTC/USDT",
+            price=74000.0,
+            change_24h_pct=0.0,
+            volume_24h=0.0,
+            volatility_24h_pct=0.0,
+            trend="flat",
+        ),
+    )
+    app.create_bot(
+        StrategyType.GRID,
+        budget_usd=150,
+        user_id="user-123",
+        user_name="Test Trader",
+        grid_config={
+            "lower_price": 70000,
+            "upper_price": 80000,
+            "grid_count": 10,
+            "spacing_pct": 1.0,
+            "stop_loss_enabled": False,
+        },
+    )
+    bot_id = app.paper_store.list_bot_instances(user_id="user-123")[0]["id"]
+
+    write_shared_snapshot(
+        snapshot_path,
+        MarketSnapshot(
+            symbol="BTC/USDT",
+            price=73500.0,
+            change_24h_pct=0.0,
+            volume_24h=0.0,
+            volatility_24h_pct=0.0,
+            trend="dip",
+        ),
+    )
+    write_shared_snapshot(
+        snapshot_path,
+        MarketSnapshot(
+            symbol="BTC/USDT",
+            price=74450.0,
+            change_24h_pct=0.0,
+            volume_24h=0.0,
+            volatility_24h_pct=0.0,
+            trend="rebound",
+        ),
+    )
+    cycle = app.process_bot_cycle(bot_id)
+
+    assert [order["side"] for order in cycle["filledOrders"]] == ["buy", "sell"]
+    assert [order["price"] for order in cycle["filledOrders"]] == [73570.7, 74306.41]
+
+    database_path = tmp_path / "state" / "paper_trading.sqlite3"
+    with sqlite3.connect(database_path) as connection:
+        filled_count = connection.execute(
+            "SELECT COUNT(*) FROM paper_trades WHERE status = 'filled'"
+        ).fetchone()[0]
+        rearmed_buy = connection.execute(
+            """
+            SELECT COUNT(*)
+            FROM paper_trades
+            WHERE bot_id = 1 AND status = 'planned' AND side = 'buy' AND price = 73570.7
+            """
+        ).fetchone()[0]
+
+    assert filled_count == 2
+    assert rearmed_buy == 1
+
+
 def test_grid_bot_cycle_does_not_fill_buy_limit_while_price_is_above_it(monkeypatch, tmp_path) -> None:
     app = build_app(monkeypatch, tmp_path)
     snapshot_path = tmp_path / "state" / "market_snapshot.json"

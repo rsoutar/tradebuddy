@@ -225,17 +225,11 @@ class SupportResistanceDetector:
     def __init__(self, historical_loader: BinanceHistoricalKlineLoader) -> None:
         self._loader = historical_loader
 
-    def detect(
+    def detect_from_candles(
         self,
+        candles: list[HistoricalCandle],
         current_price: float,
-        lookback_days: int = DEFAULT_LOOKBACK_DAYS,
     ) -> SupportResistanceResult:
-        now = datetime.now(timezone.utc)
-        start = now - timedelta(days=lookback_days)
-
-        candles = self._loader.load_candles(start=start, end=now)
-        logger.info("[S/R] Loaded %d candles for analysis", len(candles))
-
         if len(candles) < PIVOT_WINDOW * 2 + 1:
             logger.warning("[S/R] Not enough candles (%d), returning empty result", len(candles))
             return SupportResistanceResult(
@@ -272,3 +266,25 @@ class SupportResistanceDetector:
             price_position=price_position,
             current_price=current_price,
         )
+
+    def detect(
+        self,
+        current_price: float,
+        lookback_days: int = DEFAULT_LOOKBACK_DAYS,
+    ) -> SupportResistanceResult:
+        now = datetime.now(timezone.utc)
+        start = now - timedelta(days=lookback_days)
+        candles = self._loader.load_candles(start=start, end=now)
+        logger.info("[S/R] Loaded %d candles for analysis", len(candles))
+        return self.detect_from_candles(candles, current_price)
+
+    def detect_in_window(
+        self,
+        *,
+        current_price: float,
+        start: datetime,
+        end: datetime,
+    ) -> SupportResistanceResult:
+        candles = self._loader.load_candles(start=start, end=end)
+        logger.info("[S/R] Loaded %d candles for window analysis", len(candles))
+        return self.detect_from_candles(candles, current_price)

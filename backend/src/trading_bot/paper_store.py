@@ -657,7 +657,10 @@ class PaperTradingStore:
         self,
         *,
         bot_id: str,
-        market_price: float,
+        open_price: float,
+        low_price: float,
+        high_price: float,
+        current_price: float,
         timestamp: str,
     ) -> list[dict[str, Any]]:
         numeric_id = int(bot_id.replace("bot-", "", 1))
@@ -702,88 +705,109 @@ class PaperTradingStore:
                 (numeric_id,),
             ).fetchall()
 
+            active_orders: dict[int, dict[str, Any]] = {}
             for row in planned_rows:
-                side = row["side"]
                 price = round(float(row["price"]), 2)
-                amount = float(row["amount"])
-                notional_usd = round(float(row["notional_usd"]), 2)
+                index = level_index.get(price)
+                if index is None:
+                    continue
+                active_orders[index] = {
+                    "id": row["id"],
+                    "side": row["side"],
+                    "amount": float(row["amount"]),
+                    "notional_usd": round(float(row["notional_usd"]), 2),
+                }
 
-                is_triggered = (
-                    side == OrderSide.BUY.value and market_price <= price
-                ) or (
-                    side == OrderSide.SELL.value and market_price >= price
-                )
-                if not is_triggered:
+            path = self._grid_price_path(
+                open_price=open_price,
+                low_price=low_price,
+                high_price=high_price,
+                current_price=current_price,
+            )
+            for segment_start, segment_end in zip(path, path[1:]):
+                if segment_end == segment_start:
                     continue
 
-                if side == OrderSide.BUY.value and usd_balance + 1e-9 < notional_usd:
-                    continue
-                if side == OrderSide.SELL.value and btc_balance + 1e-9 < amount:
-                    continue
-
-                connection.execute(
-                    """
-                    UPDATE paper_trades
-                    SET status = 'filled',
-                        created_at = ?
-                    WHERE id = ?
-                    """,
-                    (timestamp, row["id"]),
-                )
-
-                if side == OrderSide.BUY.value:
-                    usd_balance = round(usd_balance - notional_usd, 8)
-                    btc_balance = round(btc_balance + amount, 8)
-                    rearm_side = OrderSide.SELL.value
-                    rearm_index = level_index.get(price, -1) + 1
-                    rearm_rationale = "Take profit on the next higher grid level after a filled buy."
-                    event_detail = (
-                        f"Paper buy filled at ${price:,.2f} as BTC/USDT traded down into the grid."
+                moving_up = segment_end > segment_start
+                segment_price = segment_start
+                while True:
+                    next_index = self._next_triggered_grid_level(
+                        levels=levels,
+                        active_orders=active_orders,
+                        current_price=segment_price,
+                        target_price=segment_end,
+                        moving_up=moving_up,
                     )
-                else:
-                    usd_balance = round(usd_balance + notional_usd, 8)
-                    btc_balance = round(max(btc_balance - amount, 0.0), 8)
-                    rearm_side = OrderSide.BUY.value
-                    rearm_index = level_index.get(price, len(levels)) - 1
-                    rearm_rationale = "Re-arm the lower grid bid after taking profit on the sell."
-                    event_detail = (
-                        f"Paper sell filled at ${price:,.2f} as BTC/USDT traded up through the grid."
-                    )
+                    if next_index is None:
+                        break
 
-                self._insert_event(
-                    connection,
-                    user_id=bot_row["user_id"],
-                    event_type="bot_fill",
-                    tone="positive",
-                    title=f"{bot_row['name']} filled {side}",
-                    detail=event_detail,
-                    amount_usd=notional_usd,
-                    timestamp=timestamp,
-                )
+                    row = active_orders[next_index]
+                    side = row["side"]
+                    price = levels[next_index]
+                    amount = float(row["amount"])
+                    notional_usd = round(float(row["notional_usd"]), 2)
 
-                filled_orders.append(
-                    {
-                        "tradeId": f"trade-{row['id']}",
-                        "side": side,
-                        "price": price,
-                        "amount": round(amount, 6),
-                        "notionalUsd": notional_usd,
-                    }
-                )
+                    if side == OrderSide.BUY.value and usd_balance + 1e-9 < notional_usd:
+                        segment_price = price
+                        continue
+                    if side == OrderSide.SELL.value and btc_balance + 1e-9 < amount:
+                        segment_price = price
+                        continue
 
-                if 0 <= rearm_index < len(levels):
-                    rearm_price = levels[rearm_index]
-                    existing_planned = connection.execute(
+                    connection.execute(
                         """
-                        SELECT 1
-                        FROM paper_trades
-                        WHERE bot_id = ? AND status = 'planned' AND side = ? AND price = ?
-                        LIMIT 1
+                        UPDATE paper_trades
+                        SET status = 'filled',
+                            created_at = ?
+                        WHERE id = ?
                         """,
-                        (numeric_id, rearm_side, rearm_price),
-                    ).fetchone()
-                    if existing_planned is None:
-                        connection.execute(
+                        (timestamp, row["id"]),
+                    )
+
+                    if side == OrderSide.BUY.value:
+                        usd_balance = round(usd_balance - notional_usd, 8)
+                        btc_balance = round(btc_balance + amount, 8)
+                        rearm_side = OrderSide.SELL.value
+                        rearm_index = next_index + 1
+                        rearm_rationale = "Take profit on the next higher grid level after a filled buy."
+                        event_detail = (
+                            f"Paper buy filled at ${price:,.2f} as BTC/USDT traded down into the grid."
+                        )
+                    else:
+                        usd_balance = round(usd_balance + notional_usd, 8)
+                        btc_balance = round(max(btc_balance - amount, 0.0), 8)
+                        rearm_side = OrderSide.BUY.value
+                        rearm_index = next_index - 1
+                        rearm_rationale = "Re-arm the lower grid bid after taking profit on the sell."
+                        event_detail = (
+                            f"Paper sell filled at ${price:,.2f} as BTC/USDT traded up through the grid."
+                        )
+
+                    self._insert_event(
+                        connection,
+                        user_id=bot_row["user_id"],
+                        event_type="bot_fill",
+                        tone="positive",
+                        title=f"{bot_row['name']} filled {side}",
+                        detail=event_detail,
+                        amount_usd=notional_usd,
+                        timestamp=timestamp,
+                    )
+
+                    filled_orders.append(
+                        {
+                            "tradeId": f"trade-{row['id']}",
+                            "side": side,
+                            "price": price,
+                            "amount": round(amount, 6),
+                            "notionalUsd": notional_usd,
+                        }
+                    )
+                    active_orders.pop(next_index, None)
+
+                    if 0 <= rearm_index < len(levels) and rearm_index not in active_orders:
+                        rearm_price = levels[rearm_index]
+                        cursor = connection.execute(
                             """
                             INSERT INTO paper_trades (
                                 user_id,
@@ -813,6 +837,14 @@ class PaperTradingStore:
                                 timestamp,
                             ),
                         )
+                        active_orders[rearm_index] = {
+                            "id": int(cursor.lastrowid),
+                            "side": rearm_side,
+                            "amount": round(amount, 6),
+                            "notional_usd": round(rearm_price * amount, 2),
+                        }
+
+                    segment_price = price
 
             if not filled_orders:
                 return []
@@ -838,6 +870,48 @@ class PaperTradingStore:
             )
 
         return filled_orders
+
+    def _grid_price_path(
+        self,
+        *,
+        open_price: float,
+        low_price: float,
+        high_price: float,
+        current_price: float,
+    ) -> list[float]:
+        if current_price >= open_price:
+            return [open_price, low_price, high_price, current_price]
+        return [open_price, high_price, low_price, current_price]
+
+    def _next_triggered_grid_level(
+        self,
+        *,
+        levels: list[float],
+        active_orders: dict[int, dict[str, Any]],
+        current_price: float,
+        target_price: float,
+        moving_up: bool,
+    ) -> int | None:
+        best_index: int | None = None
+        best_level = float("inf") if moving_up else float("-inf")
+
+        for index, order in active_orders.items():
+            level = levels[index]
+            side = order["side"]
+            if moving_up:
+                if side != OrderSide.SELL.value or not (current_price < level <= target_price):
+                    continue
+                if level < best_level:
+                    best_level = level
+                    best_index = index
+            else:
+                if side != OrderSide.BUY.value or not (target_price <= level < current_price):
+                    continue
+                if level > best_level:
+                    best_level = level
+                    best_index = index
+
+        return best_index
 
     def fill_triggered_orders(
         self,

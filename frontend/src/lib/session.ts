@@ -159,6 +159,15 @@ export type BacktestSummary = {
   finalEquityUsd?: number
   feeRate?: number
   slippageRate?: number
+  initialBtcRatioPct?: number
+  equityCurve?: Array<{
+    timestamp: string
+    equity: number
+  }>
+  priceCurve?: Array<{
+    timestamp: string
+    price: number
+  }>
   stopLossTriggered?: boolean
   upperPriceStopTriggered?: boolean
   warnings?: string[]
@@ -849,6 +858,8 @@ export const getAiBotDraft = createServerFn({ method: 'POST' }).handler(async ({
   const input = (data ?? {}) as {
     strategy: StrategyKey
     budgetUsd: number
+    startAt?: string
+    endAt?: string
   }
   const session = await useSession<SessionData>(getSessionConfig())
 
@@ -864,15 +875,26 @@ export const getAiBotDraft = createServerFn({ method: 'POST' }).handler(async ({
     body: JSON.stringify({
       strategy: input.strategy,
       budget_usd: input.budgetUsd,
+      start_at: input.startAt,
+      end_at: input.endAt,
       ...getUserScope(session.data.user),
     }),
   })
 })
 
-export const getStrategyComparison = createServerFn({ method: 'GET' }).handler(async () => {
-  return fetchBackend<StrategyComparisonResult>(
-    new URL('/api/strategies/compare', getBackendApiBaseUrl()).toString(),
-  )
+export const getStrategyComparison = createServerFn({ method: 'GET' }).handler(async ({ data }) => {
+  const input = (data ?? {}) as {
+    startAt?: string
+    endAt?: string
+  }
+  const url = new URL('/api/strategies/compare', getBackendApiBaseUrl())
+  if (input.startAt) {
+    url.searchParams.set('start_at', input.startAt)
+  }
+  if (input.endAt) {
+    url.searchParams.set('end_at', input.endAt)
+  }
+  return fetchBackend<StrategyComparisonResult>(url.toString())
 })
 
 export const getSupportResistance = createServerFn({ method: 'GET' }).handler(async () => {
