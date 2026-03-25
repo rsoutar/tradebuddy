@@ -54,9 +54,12 @@ class BacktestResult:
     upper_price_stop_triggered: bool
     warnings: list[str]
     trade_log: list[dict[str, object]]
+    initial_btc_ratio: float | None = None
+    equity_curve: list[dict[str, object]] | None = None
+    price_curve: list[dict[str, object]] | None = None
 
     def to_summary(self) -> dict[str, object]:
-        return {
+        payload = {
             "strategy": self.strategy,
             "periodLabel": self.period_label,
             "startedAt": self.started_at,
@@ -76,6 +79,33 @@ class BacktestResult:
             "warnings": self.warnings,
             "tradeLog": self.trade_log,
         }
+        if self.initial_btc_ratio is not None:
+            payload["initialBtcRatioPct"] = round(self.initial_btc_ratio * 100, 2)
+        if self.equity_curve is not None:
+            payload["equityCurve"] = self.equity_curve
+        if self.price_curve is not None:
+            payload["priceCurve"] = self.price_curve
+        return payload
+
+
+def _build_price_curve(candles: list[HistoricalCandle]) -> list[dict[str, object]]:
+    if not candles:
+        return []
+
+    price_curve = [
+        {
+            "timestamp": candles[0].open_time.isoformat(),
+            "price": round(candles[0].open, 2),
+        }
+    ]
+    price_curve.extend(
+        {
+            "timestamp": candle.close_time.isoformat(),
+            "price": round(candle.close, 2),
+        }
+        for candle in candles
+    )
+    return price_curve
 
 
 class RebalanceBacktestRunner:
@@ -105,15 +135,26 @@ class RebalanceBacktestRunner:
             raise ValueError("No historical candles available for the requested backtest window.")
 
         capital = round(initial_capital_usd, 2)
-        usdt_balance = capital
-        btc_balance = 0.0
-        inventory_lots: list[tuple[float, float]] = []
+        initial_mark_price = candles[0].close
+        initial_btc_value = round(capital * config.target_btc_ratio, 8)
+        usdt_balance = round(capital - initial_btc_value, 8)
+        btc_balance = round(
+            (initial_btc_value / initial_mark_price) if initial_mark_price > 0 else 0.0,
+            8,
+        )
+        inventory_lots: list[tuple[float, float]] = (
+            [(btc_balance, initial_mark_price)] if btc_balance > 0 else []
+        )
         realized_pnls: list[float] = []
         trade_log: list[BacktestTrade] = []
         warnings: list[str] = []
         equity_curve: list[float] = [capital]
+        equity_timeline: list[dict[str, object]] = [
+            {"timestamp": candles[0].open_time.isoformat(), "equity": round(capital, 2)}
+        ]
         interval_seconds = config.interval_minutes * 60
         last_rebalance_at: datetime | None = None
+        max_post_entry_drift = 0.0
         final_mark_price = candles[0].open
         final_timestamp = candles[0].open_time
 
@@ -123,6 +164,14 @@ class RebalanceBacktestRunner:
                 or (candle.close_time - last_rebalance_at).total_seconds() >= interval_seconds
             )
             if should_rebalance:
+                if trade_log:
+                    post_entry_drift = self._portfolio_drift(
+                        mark_price=candle.close,
+                        target_btc_ratio=config.target_btc_ratio,
+                        usdt_balance=usdt_balance,
+                        btc_balance=btc_balance,
+                    )
+                    max_post_entry_drift = max(max_post_entry_drift, post_entry_drift)
                 result = self._execute_rebalance(
                     candle=candle,
                     config=config,
@@ -141,6 +190,12 @@ class RebalanceBacktestRunner:
                 last_rebalance_at = candle.close_time
 
             equity_curve.append(usdt_balance + (btc_balance * candle.close))
+            equity_timeline.append(
+                {
+                    "timestamp": candle.close_time.isoformat(),
+                    "equity": round(usdt_balance + (btc_balance * candle.close), 2),
+                }
+            )
             final_mark_price = candle.close
             final_timestamp = candle.close_time
 
@@ -158,6 +213,12 @@ class RebalanceBacktestRunner:
         if not trade_log:
             warnings.append(
                 "Portfolio drift stayed within the configured threshold for the entire replay window."
+            )
+        elif len(trade_log) == 1 and max_post_entry_drift < (config.rebalance_threshold_pct / 100):
+            warnings.append(
+                "Only one rebalance trade executed. "
+                f"After that fill, the largest observed drift was {max_post_entry_drift * 100:.2f}%, "
+                f"below the configured {config.rebalance_threshold_pct:.2f}% threshold."
             )
 
         return BacktestResult(
@@ -179,6 +240,8 @@ class RebalanceBacktestRunner:
             upper_price_stop_triggered=False,
             warnings=warnings,
             trade_log=[self._serialize_trade(trade) for trade in trade_log],
+            equity_curve=equity_timeline,
+            price_curve=_build_price_curve(candles),
         )
 
     def default_window(self) -> tuple[datetime, datetime]:
@@ -282,6 +345,21 @@ class RebalanceBacktestRunner:
             ),
         }
 
+    def _portfolio_drift(
+        self,
+        *,
+        mark_price: float,
+        target_btc_ratio: float,
+        usdt_balance: float,
+        btc_balance: float,
+    ) -> float:
+        portfolio_value = usdt_balance + (btc_balance * mark_price)
+        if portfolio_value <= 0:
+            return 0.0
+        current_btc_value = btc_balance * mark_price
+        current_ratio = current_btc_value / portfolio_value
+        return abs(target_btc_ratio - current_ratio)
+
     def _consume_inventory(self, inventory_lots: list[tuple[float, float]], amount: float) -> float:
         remaining = amount
         cost_basis = 0.0
@@ -364,10 +442,21 @@ class InfinityGridBacktestRunner:
         trade_log: list[BacktestTrade] = []
         warnings: list[str] = []
         equity_curve: list[float] = [capital]
+        equity_timeline: list[dict[str, object]] = [
+            {"timestamp": candles[0].open_time.isoformat(), "equity": round(capital, 2)}
+        ]
         final_mark_price = initial_price
         final_timestamp = candles[0].open_time
         active_orders = self._initialize_active_orders(config, initial_price)
-        active_orders = self._maintain_active_window(config, initial_price, active_orders)
+        blocked_buy_indices: set[int] = set()
+        blocked_sell_indices: set[int] = set()
+        active_orders = self._maintain_active_window(
+            config,
+            initial_price,
+            active_orders,
+            blocked_buy_indices=blocked_buy_indices,
+            blocked_sell_indices=blocked_sell_indices,
+        )
 
         for candle in candles:
             path = self._candle_path(candle)
@@ -376,6 +465,8 @@ class InfinityGridBacktestRunner:
                     candle=candle,
                     config=config,
                     active_orders=active_orders,
+                    blocked_buy_indices=blocked_buy_indices,
+                    blocked_sell_indices=blocked_sell_indices,
                     start_price=segment_start,
                     end_price=segment_end,
                     usdt_balance=usdt_balance,
@@ -384,9 +475,21 @@ class InfinityGridBacktestRunner:
                     trade_log=trade_log,
                     realized_pnls=realized_pnls,
                 )
-                active_orders = self._maintain_active_window(config, segment_end, active_orders)
+                active_orders = self._maintain_active_window(
+                    config,
+                    segment_end,
+                    active_orders,
+                    blocked_buy_indices=blocked_buy_indices,
+                    blocked_sell_indices=blocked_sell_indices,
+                )
 
             equity_curve.append(usdt_balance + (btc_balance * candle.close))
+            equity_timeline.append(
+                {
+                    "timestamp": candle.close_time.isoformat(),
+                    "equity": round(usdt_balance + (btc_balance * candle.close), 2),
+                }
+            )
             final_mark_price = candle.close
             final_timestamp = candle.close_time
 
@@ -423,6 +526,8 @@ class InfinityGridBacktestRunner:
             upper_price_stop_triggered=False,
             warnings=warnings,
             trade_log=[self._serialize_trade(trade) for trade in trade_log],
+            equity_curve=equity_timeline,
+            price_curve=_build_price_curve(candles),
         )
 
     def default_window(self) -> tuple[datetime, datetime]:
@@ -451,11 +556,19 @@ class InfinityGridBacktestRunner:
         config: InfinityGridBotConfig,
         current_price: float,
         active_orders: dict[int, str],
+        *,
+        blocked_buy_indices: set[int],
+        blocked_sell_indices: set[int],
     ) -> dict[int, str]:
         pivot = config.index_below(current_price)
         for offset in range(config.levels_per_side):
-            active_orders.setdefault(pivot - offset, OrderSide.BUY.value)
-            active_orders.setdefault(pivot + 1 + offset, OrderSide.SELL.value)
+            buy_index = pivot - offset
+            if buy_index not in blocked_buy_indices:
+                active_orders.setdefault(buy_index, OrderSide.BUY.value)
+
+            sell_index = pivot + 1 + offset
+            if sell_index not in blocked_sell_indices:
+                active_orders.setdefault(sell_index, OrderSide.SELL.value)
         return active_orders
 
     def _process_segment(
@@ -464,6 +577,8 @@ class InfinityGridBacktestRunner:
         candle: HistoricalCandle,
         config: InfinityGridBotConfig,
         active_orders: dict[int, str],
+        blocked_buy_indices: set[int],
+        blocked_sell_indices: set[int],
         start_price: float,
         end_price: float,
         usdt_balance: float,
@@ -505,8 +620,17 @@ class InfinityGridBacktestRunner:
                 inventory_lots.append((result["amount"], result["cost_basis_per_btc"]))
                 trade_log.append(result["trade"])
                 active_orders.pop(next_index, None)
+                blocked_buy_indices.add(next_index)
+                blocked_sell_indices.add(next_index)
+                blocked_sell_indices.discard(next_index + 1)
                 active_orders[next_index + 1] = OrderSide.SELL.value
-                active_orders = self._maintain_active_window(config, level, active_orders)
+                active_orders = self._maintain_active_window(
+                    config,
+                    level,
+                    active_orders,
+                    blocked_buy_indices=blocked_buy_indices,
+                    blocked_sell_indices=blocked_sell_indices,
+                )
                 current_price = level
                 continue
 
@@ -525,8 +649,17 @@ class InfinityGridBacktestRunner:
             realized_pnls.append(result["realized_pnl"])
             trade_log.append(result["trade"])
             active_orders.pop(next_index, None)
+            blocked_sell_indices.add(next_index)
+            blocked_buy_indices.add(next_index)
+            blocked_buy_indices.discard(next_index - 1)
             active_orders[next_index - 1] = OrderSide.BUY.value
-            active_orders = self._maintain_active_window(config, level, active_orders)
+            active_orders = self._maintain_active_window(
+                config,
+                level,
+                active_orders,
+                blocked_buy_indices=blocked_buy_indices,
+                blocked_sell_indices=blocked_sell_indices,
+            )
             current_price = level
 
     def _next_triggered_index(
@@ -731,6 +864,9 @@ class GridBacktestRunner:
         per_level_notional = max(capital * 0.9 / max(len(levels) - 1, 1), 10.0)
         active_orders = self._initialize_active_orders(levels, initial_price)
         equity_curve: list[float] = [capital]
+        equity_timeline: list[dict[str, object]] = [
+            {"timestamp": candles[0].open_time.isoformat(), "equity": round(capital, 2)}
+        ]
         final_mark_price = initial_price
         final_open_time = candles[0].open_time
 
@@ -751,6 +887,12 @@ class GridBacktestRunner:
                 stop_loss_triggered = True
                 warnings.append("Stop-loss threshold was triggered and BTC inventory was liquidated.")
                 equity_curve.append(usdt_balance)
+                equity_timeline.append(
+                    {
+                        "timestamp": candle.close_time.isoformat(),
+                        "equity": round(usdt_balance, 2),
+                    }
+                )
                 final_mark_price = stop_price
                 final_open_time = candle.open_time
                 break
@@ -773,6 +915,12 @@ class GridBacktestRunner:
 
             mark_price = config.upper_price if upper_stop_hit else candle.close
             equity_curve.append(usdt_balance + (btc_balance * mark_price))
+            equity_timeline.append(
+                {
+                    "timestamp": candle.close_time.isoformat(),
+                    "equity": round(usdt_balance + (btc_balance * mark_price), 2),
+                }
+            )
             final_mark_price = mark_price
             final_open_time = candle.open_time
             if upper_stop_hit:
@@ -810,6 +958,9 @@ class GridBacktestRunner:
             upper_price_stop_triggered=upper_price_stop_triggered,
             warnings=warnings,
             trade_log=[self._serialize_trade(trade) for trade in trade_log],
+            initial_btc_ratio=self._initial_btc_ratio,
+            equity_curve=equity_timeline,
+            price_curve=_build_price_curve(candles),
         )
 
     def default_window(self) -> tuple[datetime, datetime]:
@@ -1043,15 +1194,15 @@ class GridBacktestRunner:
         remaining = amount
         cost_basis = 0.0
         while remaining > 0 and inventory_lots:
-            lot_amount, lot_cost = inventory_lots[0]
+            lot_amount, lot_cost = inventory_lots[-1]
             consumed = min(lot_amount, remaining)
             cost_basis += consumed * lot_cost
             lot_amount -= consumed
             remaining -= consumed
             if lot_amount <= 1e-9:
-                inventory_lots.pop(0)
+                inventory_lots.pop()
             else:
-                inventory_lots[0] = (lot_amount, lot_cost)
+                inventory_lots[-1] = (lot_amount, lot_cost)
         return cost_basis
 
     def _candle_path(self, candle: HistoricalCandle) -> list[float]:

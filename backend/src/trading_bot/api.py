@@ -61,6 +61,8 @@ class CreateBotRequest(UserScopedRequest):
 class ManagedBotDraftRequest(UserScopedRequest):
     strategy: StrategyType
     budget_usd: float = Field(gt=0)
+    start_at: Optional[datetime] = None
+    end_at: Optional[datetime] = None
 
 
 class BacktestRequest(UserScopedRequest):
@@ -153,8 +155,11 @@ def create_api(trading_app: Optional[TradingBotApp] = None) -> FastAPI:
         return app_state.bot_activity(user_id=user_id, user_name=user_name)
 
     @api.get("/api/strategies/compare")
-    def compare_strategies() -> dict:
-        return app_state.compare_strategies()
+    def compare_strategies(
+        start_at: Optional[datetime] = Query(default=None),
+        end_at: Optional[datetime] = Query(default=None),
+    ) -> dict:
+        return app_state.compare_strategies(start_at=start_at, end_at=end_at)
 
     @api.get("/api/support-resistance")
     def get_support_resistance() -> dict:
@@ -199,6 +204,8 @@ def create_api(trading_app: Optional[TradingBotApp] = None) -> FastAPI:
                 budget_usd=payload.budget_usd,
                 user_id=payload.user_id,
                 user_name=payload.user_name,
+                start_at=payload.start_at,
+                end_at=payload.end_at,
             )
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error

@@ -123,17 +123,27 @@ def read_shared_price_window(
         since_epoch = datetime.fromisoformat(since).timestamp()
 
     raw_ticks = payload.get("ticks", [])
-    prices = [
-        float(tick["price"])
+    ticks = [
+        {
+            "written_at": float(tick.get("written_at") or 0.0),
+            "price": float(tick.get("price") or 0.0),
+        }
         for tick in raw_ticks
         if isinstance(tick, dict)
-        and float(tick.get("written_at") or 0.0) >= since_epoch
         and float(tick.get("price") or 0.0) > 0
     ]
-    if not prices:
-        prices = [current_price]
+    prior_ticks = [tick for tick in ticks if tick["written_at"] < since_epoch]
+    window_ticks = [tick for tick in ticks if tick["written_at"] >= since_epoch]
+    prices = [tick["price"] for tick in window_ticks] or [current_price]
+    if prior_ticks:
+        open_price = prior_ticks[-1]["price"]
+    elif window_ticks:
+        open_price = window_ticks[0]["price"]
+    else:
+        open_price = current_price
 
     return {
+        "open_price": open_price,
         "low_price": min(prices),
         "high_price": max(prices),
         "current_price": current_price,

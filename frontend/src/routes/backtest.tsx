@@ -1,10 +1,24 @@
 import { Icon } from '@iconify/react'
 import { createFileRoute } from '@tanstack/react-router'
-import { lazy, Suspense, useMemo, useState, type FormEvent } from 'react'
-import type { BacktestEquityPoint } from '../components/backtest-equity-chart'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import type {
+  BacktestEquityPoint,
+  BacktestPricePoint,
+  BacktestTradeMarker,
+} from '../components/backtest-equity-chart'
 import { ProtectedMenuButton, ProtectedShell } from '../components/protected-shell'
 import { requireAuthenticatedViewer } from '../lib/protected-route'
-import { getDashboard, runBacktest, type DashboardState, type StrategyKey } from '../lib/session'
+import {
+  getAiBotDraft,
+  getDashboard,
+  getStrategyComparison,
+  runBacktest,
+  type AiBotDraft,
+  type DashboardState,
+  type RecommendationCacheStatus,
+  type StrategyComparisonResult,
+  type StrategyKey,
+} from '../lib/session'
 import { useTheme } from '../lib/theme'
 import { Route as RootRoute } from './__root'
 
@@ -75,6 +89,41 @@ function formatDateTime(value?: string) {
 
 function toDateInputValue(value: Date) {
   return value.toISOString().slice(0, 10)
+}
+
+function escapeHtml(value: string) {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+}
+
+function downloadTextFile(filename: string, content: string, mimeType: string) {
+  const blob = new Blob([content], { type: `${mimeType};charset=utf-8` })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 0)
+}
+
+function slugifyFilePart(value: string) {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+}
+
+function getStrategyLabel(strategy: StrategyKey) {
+  if (strategy === 'grid') return 'Grid'
+  if (strategy === 'rebalance') return 'Rebalance'
+  return 'Infinity Grid'
 }
 
 const BacktestEquityChart = lazy(async () => {
@@ -229,15 +278,64 @@ function BacktestPage() {
   const [infinitySpacingPct, setInfinitySpacingPct] = useState('1.5')
   const [infinityOrderSizeUsd, setInfinityOrderSizeUsd] = useState('100')
   const [infinityLevelsPerSide, setInfinityLevelsPerSide] = useState('6')
+  const [isAiPilotEnabled, setIsAiPilotEnabled] = useState(true)
+  const [isAiDraftLoading, setIsAiDraftLoading] = useState(false)
+  const [aiDraft, setAiDraft] = useState<AiBotDraft>()
+  const [aiDraftError, setAiDraftError] = useState<string>()
+  const [recCacheStatus, setRecCacheStatus] = useState<RecommendationCacheStatus | null>(null)
+  const [strategyComparison, setStrategyComparison] = useState<StrategyComparisonResult>()
+  const [isComparingStrategies, setIsComparingStrategies] = useState(false)
+  const [isRefreshingRec, setIsRefreshingRec] = useState(false)
+  const [aiDraftRefreshKey, setAiDraftRefreshKey] = useState(0)
   const [isRunning, setIsRunning] = useState(false)
   const [formError, setFormError] = useState<string>()
   const [successNote, setSuccessNote] = useState<string>()
+  const aiDraftRequestRef = useRef(0)
 
   const backtest = dashboard.lastBacktest
   const tradeLog = backtest?.tradeLog ?? []
+  const aiPilotStartAt = `${startDate}T00:00:00+00:00`
+  const aiPilotEndAt = `${endDate}T00:00:00+00:00`
+
+  function applyAiDraftToForm(draft: AiBotDraft) {
+    setCapitalUsd(draft.budgetUsd.toFixed(2))
+
+    if (draft.strategy === 'grid' && draft.gridConfig) {
+      setLowerPrice(draft.gridConfig.lower_price.toFixed(2))
+      setUpperPrice(draft.gridConfig.upper_price.toFixed(2))
+      setGridCount(String(draft.gridConfig.grid_count))
+      setSpacingPct(draft.gridConfig.spacing_pct.toFixed(1))
+      setStopAtUpperEnabled(Boolean(draft.gridConfig.stop_at_upper_enabled))
+      setStopLossEnabled(Boolean(draft.gridConfig.stop_loss_enabled))
+      setStopLossPct(draft.gridConfig.stop_loss_pct?.toFixed(1) ?? '8')
+      return
+    }
+
+    if (draft.strategy === 'rebalance' && draft.rebalanceConfig) {
+      setTargetBtcRatio((draft.rebalanceConfig.target_btc_ratio * 100).toFixed(0))
+      setRebalanceThresholdPct(draft.rebalanceConfig.rebalance_threshold_pct.toFixed(1))
+      setIntervalMinutes(String(draft.rebalanceConfig.interval_minutes))
+      return
+    }
+
+    if (draft.strategy === 'infinity-grid' && draft.infinityConfig) {
+      setInfinityReferencePrice(draft.infinityConfig.reference_price.toFixed(2))
+      setInfinitySpacingPct(draft.infinityConfig.spacing_pct.toFixed(1))
+      setInfinityOrderSizeUsd(draft.infinityConfig.order_size_usd.toFixed(2))
+      setInfinityLevelsPerSide(String(draft.infinityConfig.levels_per_side))
+    }
+  }
 
   const equityChartData = useMemo<BacktestEquityPoint[]>(() => {
     if (!backtest?.startEquityUsd) return []
+
+    if (backtest.equityCurve?.length) {
+      return backtest.equityCurve.map((point, index) => ({
+        label: index === 0 ? 'Start' : chartDateFormatter.format(new Date(point.timestamp)),
+        timestamp: point.timestamp,
+        equity: point.equity,
+      }))
+    }
 
     let running = backtest.startEquityUsd
     const startTimestamp = backtest.startedAt ?? tradeLog[0]?.timestamp ?? backtest.completedAt
@@ -261,7 +359,45 @@ function BacktestPage() {
     })
 
     return points
-  }, [backtest?.completedAt, backtest?.startEquityUsd, backtest?.startedAt, tradeLog])
+  }, [
+    backtest?.completedAt,
+    backtest?.equityCurve,
+    backtest?.startEquityUsd,
+    backtest?.startedAt,
+    tradeLog,
+  ])
+
+  const priceChartData = useMemo<BacktestPricePoint[]>(() => {
+    if (backtest?.priceCurve?.length) {
+      return backtest.priceCurve
+    }
+
+    return tradeLog.map((trade) => ({
+      timestamp: trade.timestamp,
+      price: trade.execution_price,
+    }))
+  }, [backtest?.priceCurve, tradeLog])
+
+  const tradeMarkers = useMemo<BacktestTradeMarker[]>(
+    () =>
+      tradeLog.map((trade) => ({
+        timestamp: trade.timestamp,
+        side: trade.side,
+        executionPrice: trade.execution_price,
+        realizedPnl: trade.realized_pnl_usd ?? null,
+        level: trade.level,
+      })),
+    [tradeLog],
+  )
+
+  const buyTradeCount = tradeLog.filter((trade) => trade.side === 'buy').length
+  const sellTradeCount = tradeLog.filter((trade) => trade.side === 'sell').length
+  const priceWindow = priceChartData.length
+    ? {
+        start: priceChartData[0]?.price ?? 0,
+        end: priceChartData[priceChartData.length - 1]?.price ?? 0,
+      }
+    : null
 
   async function handleRefresh() {
     try {
@@ -274,6 +410,18 @@ function BacktestPage() {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+
+    if (isAiPilotEnabled) {
+      if (isAiDraftLoading) {
+        setFormError('AI Pilot is still preparing the replay setup. Give it a moment.')
+        return
+      }
+
+      if (!aiDraft) {
+        setFormError('Enter initial capital first so AI Pilot can build the replay parameters.')
+        return
+      }
+    }
 
     const parsedCapital = Number.parseFloat(capitalUsd)
     const parsedFeeRate = Number.parseFloat(feeRate)
@@ -461,6 +609,142 @@ function BacktestPage() {
       : 0
   const targetAllocationBtc =
     targetAllocationUsd > 0 && market.price > 0 ? targetAllocationUsd / market.price : 0
+  const reportStrategy = backtest?.strategy ?? selectedStrategy
+  const reportAssumptions = useMemo(() => {
+    const rows = [
+      {
+        label: 'Date range',
+        value: backtest?.periodLabel ?? `${startDate} to ${endDate}`,
+      },
+      {
+        label: 'Initial capital',
+        value: formatCurrency(backtest?.startEquityUsd ?? Number(capitalUsd)),
+      },
+      {
+        label: 'Fee rate',
+        value: formatNumber(backtest?.feeRate ?? Number(feeRate), 4),
+      },
+      {
+        label: 'Slippage rate',
+        value: formatNumber(backtest?.slippageRate ?? Number(slippageRate), 4),
+      },
+    ]
+
+    if (reportStrategy === 'grid') {
+      rows.push(
+        {
+          label: 'Range',
+          value: `${numberFormatter.format(Number(lowerPrice))} - ${numberFormatter.format(Number(upperPrice))}`,
+        },
+        { label: 'Grid count', value: gridCount },
+        {
+          label: 'Levels in range',
+          value: previewLevels.length ? String(previewLevels.length) : '--',
+        },
+        { label: 'Spacing', value: `${spacingPct}%` },
+        {
+          label: 'Starting BTC allocation',
+          value: `${formatNumber(backtest?.initialBtcRatioPct ?? 50, 1)}%`,
+        },
+        {
+          label: 'Upper stop',
+          value: stopAtUpperEnabled
+            ? 'Enabled'
+            : backtest?.upperPriceStopTriggered
+              ? 'Triggered'
+              : 'Disabled',
+        },
+        {
+          label: 'Stop-loss',
+          value: stopLossEnabled
+            ? `${stopLossPct}%`
+            : backtest?.stopLossTriggered
+              ? 'Triggered'
+              : 'Disabled',
+        },
+      )
+      return rows
+    }
+
+    if (reportStrategy === 'rebalance') {
+      rows.push(
+        { label: 'Target BTC', value: `${targetBtcRatio}%` },
+        { label: 'Drift threshold', value: `${rebalanceThresholdPct}%` },
+        { label: 'Check interval', value: `${intervalMinutes} min` },
+      )
+      return rows
+    }
+
+    rows.push(
+      { label: 'Reference price', value: numberFormatter.format(Number(infinityReferencePrice)) },
+      { label: 'Spacing', value: `${infinitySpacingPct}%` },
+      { label: 'Order size', value: formatCurrency(Number(infinityOrderSizeUsd)) },
+      { label: 'Levels per side', value: infinityLevelsPerSide },
+      {
+        label: 'Live entry bands',
+        value: infinityPreviewLevels.length ? String(infinityPreviewLevels.length) : '--',
+      },
+    )
+    return rows
+  }, [
+    backtest?.feeRate,
+    backtest?.initialBtcRatioPct,
+    backtest?.periodLabel,
+    backtest?.slippageRate,
+    backtest?.startEquityUsd,
+    backtest?.stopLossTriggered,
+    backtest?.strategy,
+    backtest?.upperPriceStopTriggered,
+    capitalUsd,
+    endDate,
+    feeRate,
+    gridCount,
+    infinityLevelsPerSide,
+    infinityOrderSizeUsd,
+    infinityPreviewLevels.length,
+    infinityReferencePrice,
+    infinitySpacingPct,
+    intervalMinutes,
+    lowerPrice,
+    previewLevels.length,
+    rebalanceThresholdPct,
+    reportStrategy,
+    slippageRate,
+    spacingPct,
+    startDate,
+    stopAtUpperEnabled,
+    stopLossEnabled,
+    stopLossPct,
+    targetBtcRatio,
+    upperPrice,
+  ])
+  const selectedStrategyComparison = useMemo(
+    () => strategyComparison?.strategies.find((item) => item.strategy === selectedStrategy),
+    [selectedStrategy, strategyComparison],
+  )
+  const aiDraftMetrics = useMemo(
+    () => [
+      {
+        label: 'Recommended',
+        value: strategyComparison ? getStrategyLabel(strategyComparison.recommendation) : 'Loading...',
+      },
+      {
+        label: 'Live regime',
+        value: aiDraft
+          ? `${aiDraft.marketSnapshot.trend} · ${aiDraft.marketSnapshot.volatility24hPct.toFixed(1)}% vol`
+          : `${market.trend} · ${market.volatility_24h_pct.toFixed(1)}% vol`,
+      },
+      {
+        label: 'Budget floor',
+        value: aiDraft ? formatCurrency(aiDraft.requiredBudgetUsd) : '--',
+      },
+      {
+        label: 'Drafted setup',
+        value: aiDraft?.strategyLabel ?? getStrategyLabel(selectedStrategy),
+      },
+    ],
+    [aiDraft, market.trend, market.volatility_24h_pct, selectedStrategy, strategyComparison],
+  )
   const strategyCopy =
     selectedStrategy === 'grid'
       ? {
@@ -488,6 +772,459 @@ function BacktestPage() {
             controlTitle: 'Configure infinity grid inputs',
             tradesDetail: 'Filled geometric buy and sell ladder crossings.',
           }
+
+  useEffect(() => {
+    if (!isAiPilotEnabled) {
+      return
+    }
+
+    let cancelled = false
+
+    const loadAiPilotContext = async () => {
+      setIsComparingStrategies(true)
+
+      try {
+        const comparison = await getStrategyComparison({
+          // @ts-ignore
+          data: {
+            startAt: aiPilotStartAt,
+            endAt: aiPilotEndAt,
+          },
+        })
+
+        if (cancelled) return
+
+        setStrategyComparison(comparison)
+        setSelectedStrategy(comparison.recommendation)
+        setRecCacheStatus(null)
+      } catch {
+        if (!cancelled) {
+          setStrategyComparison(undefined)
+          setRecCacheStatus(null)
+        }
+      } finally {
+        if (!cancelled) {
+          setIsComparingStrategies(false)
+        }
+      }
+    }
+
+    void loadAiPilotContext()
+
+    return () => {
+      cancelled = true
+    }
+  }, [aiPilotEndAt, aiPilotStartAt, isAiPilotEnabled])
+
+  useEffect(() => {
+    if (!isAiPilotEnabled) {
+      setIsAiDraftLoading(false)
+      return
+    }
+
+    if (!Number.isFinite(parsedCapitalUsd) || parsedCapitalUsd <= 0) {
+      setAiDraft(undefined)
+      setAiDraftError(undefined)
+      setIsAiDraftLoading(false)
+      return
+    }
+
+    const requestId = aiDraftRequestRef.current + 1
+    aiDraftRequestRef.current = requestId
+    setAiDraftError(undefined)
+
+    const timeoutId = window.setTimeout(async () => {
+      try {
+        setIsAiDraftLoading(true)
+        const draft = await getAiBotDraft({
+          // @ts-ignore
+          data: {
+            strategy: selectedStrategy,
+            budgetUsd: parsedCapitalUsd,
+            startAt: aiPilotStartAt,
+            endAt: aiPilotEndAt,
+          },
+        })
+
+        if (aiDraftRequestRef.current !== requestId) return
+
+        setAiDraft(draft)
+        applyAiDraftToForm(draft)
+        setFormError(undefined)
+        setSuccessNote(undefined)
+
+        if (aiDraftRequestRef.current === requestId) {
+          setRecCacheStatus(null)
+        }
+      } catch (error) {
+        if (aiDraftRequestRef.current !== requestId) return
+        setAiDraft(undefined)
+        setAiDraftError(
+          error instanceof Error
+            ? error.message
+            : 'Unable to prepare an AI-managed backtest setup right now.',
+        )
+      } finally {
+        if (aiDraftRequestRef.current === requestId) {
+          setIsAiDraftLoading(false)
+        }
+      }
+    }, 350)
+
+    return () => window.clearTimeout(timeoutId)
+  }, [aiDraftRefreshKey, aiPilotEndAt, aiPilotStartAt, isAiPilotEnabled, parsedCapitalUsd, selectedStrategy])
+
+  function handleExportReport() {
+    if (!backtest) {
+      setFormError('Run a backtest first so there is a report to export.')
+      return
+    }
+
+    const reportTitle = `${getStrategyLabel(backtest.strategy)} Backtest Report`
+    const exportedAt = new Date()
+    const warnings = backtest.warnings ?? []
+    const reportHtml = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>${escapeHtml(reportTitle)}</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #09090b;
+        --panel: #18181b;
+        --panel-2: #27272a;
+        --text: #f4f4f5;
+        --muted: #a1a1aa;
+        --accent: #fbbf24;
+        --positive: #6ee7b7;
+        --negative: #fda4af;
+        --warning: #fde68a;
+        --border: rgba(255, 255, 255, 0.09);
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: linear-gradient(180deg, #111114 0%, var(--bg) 100%);
+        color: var(--text);
+        font-family: "SF Pro Text", "Segoe UI", sans-serif;
+        line-height: 1.55;
+      }
+      main {
+        max-width: 1100px;
+        margin: 0 auto;
+        padding: 40px 24px 56px;
+      }
+      h1, h2, h3, p { margin: 0; }
+      .hero, .panel {
+        border: 1px solid var(--border);
+        border-radius: 24px;
+        background: rgba(24, 24, 27, 0.88);
+        backdrop-filter: blur(14px);
+      }
+      .hero {
+        padding: 28px;
+        background-image: linear-gradient(135deg, rgba(251, 191, 36, 0.16), rgba(24, 24, 27, 0.92) 56%);
+      }
+      .eyebrow {
+        display: inline-flex;
+        padding: 6px 10px;
+        border-radius: 999px;
+        border: 1px solid rgba(251, 191, 36, 0.24);
+        color: var(--accent);
+        font-size: 11px;
+        letter-spacing: 0.18em;
+        text-transform: uppercase;
+      }
+      .subtle {
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .hero-grid, .metric-grid, .detail-grid {
+        display: grid;
+        gap: 16px;
+      }
+      .hero-grid {
+        margin-top: 24px;
+        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      }
+      .metric-grid {
+        margin-top: 28px;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      }
+      .detail-grid {
+        margin-top: 24px;
+        grid-template-columns: 1.05fr 0.95fr;
+      }
+      .card {
+        padding: 18px;
+        border-radius: 20px;
+        border: 1px solid var(--border);
+        background: rgba(39, 39, 42, 0.5);
+      }
+      .label {
+        color: var(--muted);
+        font-size: 11px;
+        letter-spacing: 0.18em;
+        text-transform: uppercase;
+      }
+      .value {
+        margin-top: 10px;
+        font-size: 28px;
+        font-weight: 700;
+        letter-spacing: -0.04em;
+      }
+      .value.positive { color: var(--positive); }
+      .value.negative { color: var(--negative); }
+      .section-title {
+        margin-bottom: 18px;
+        font-size: 22px;
+        font-weight: 650;
+        letter-spacing: -0.04em;
+      }
+      .panel {
+        padding: 24px;
+      }
+      .panel + .panel {
+        margin-top: 20px;
+      }
+      .assumptions, .warnings {
+        display: grid;
+        gap: 12px;
+      }
+      .assumption-row, .warning-row {
+        display: flex;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 14px 16px;
+        border-radius: 16px;
+        border: 1px solid var(--border);
+        background: rgba(24, 24, 27, 0.84);
+      }
+      .warning-row {
+        justify-content: flex-start;
+        color: var(--warning);
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin-top: 20px;
+        font-size: 14px;
+      }
+      th, td {
+        padding: 12px 14px;
+        border-bottom: 1px solid var(--border);
+        text-align: left;
+        vertical-align: top;
+      }
+      th {
+        color: var(--muted);
+        font-size: 11px;
+        letter-spacing: 0.18em;
+        text-transform: uppercase;
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 6px 10px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+      }
+      .pill.buy { color: var(--positive); }
+      .pill.sell { color: var(--negative); }
+      .muted { color: var(--muted); }
+      @media (max-width: 860px) {
+        .detail-grid {
+          grid-template-columns: 1fr;
+        }
+        .assumption-row {
+          flex-direction: column;
+        }
+        table, thead, tbody, th, td, tr {
+          display: block;
+        }
+        thead {
+          display: none;
+        }
+        tr {
+          margin-bottom: 14px;
+          border: 1px solid var(--border);
+          border-radius: 18px;
+          overflow: hidden;
+          background: rgba(24, 24, 27, 0.84);
+        }
+        td {
+          border-bottom: 1px solid var(--border);
+        }
+        td::before {
+          content: attr(data-label);
+          display: block;
+          margin-bottom: 4px;
+          color: var(--muted);
+          font-size: 11px;
+          letter-spacing: 0.16em;
+          text-transform: uppercase;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <section class="hero">
+        <span class="eyebrow">Oscar Replay Report</span>
+        <h1 style="margin-top: 16px; font-size: 42px; line-height: 1.05; letter-spacing: -0.05em;">${escapeHtml(reportTitle)}</h1>
+        <p class="subtle" style="margin-top: 12px;">
+          Exported ${escapeHtml(formatDateTime(exportedAt.toISOString()))} from the Backtesting page.
+          This report includes the latest replay outcome, assumptions, warnings, and filled executions.
+        </p>
+        <div class="hero-grid">
+          <div class="card">
+            <div class="label">Strategy</div>
+            <div class="value">${escapeHtml(getStrategyLabel(backtest.strategy))}</div>
+          </div>
+          <div class="card">
+            <div class="label">Replay Window</div>
+            <div class="value" style="font-size: 22px;">${escapeHtml(backtest.periodLabel)}</div>
+          </div>
+          <div class="card">
+            <div class="label">Completed</div>
+            <div class="value" style="font-size: 22px;">${escapeHtml(formatDateTime(backtest.completedAt))}</div>
+          </div>
+          <div class="card">
+            <div class="label">Filled Executions</div>
+            <div class="value">${escapeHtml(String(tradeLog.length))}</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="metric-grid">
+        <div class="card">
+          <div class="label">ROI</div>
+          <div class="value ${backtest.roiPct > 0 ? 'positive' : backtest.roiPct < 0 ? 'negative' : ''}">${escapeHtml(formatPercent(backtest.roiPct))}</div>
+          <p class="subtle" style="margin-top: 10px;">Net return over the replay window.</p>
+        </div>
+        <div class="card">
+          <div class="label">Gain / Loss</div>
+          <div class="value ${gainLossUsd >= 0 ? 'positive' : 'negative'}">${escapeHtml(formatSignedCurrency(gainLossUsd))}</div>
+          <p class="subtle" style="margin-top: 10px;">${escapeHtml(`${formatCurrency(backtest.startEquityUsd)} to ${formatCurrency(backtest.finalEquityUsd)}`)}</p>
+        </div>
+        <div class="card">
+          <div class="label">Max Drawdown</div>
+          <div class="value negative">${escapeHtml(formatPercent(backtest.maxDrawdownPct))}</div>
+          <p class="subtle" style="margin-top: 10px;">Peak-to-trough equity contraction.</p>
+        </div>
+        <div class="card">
+          <div class="label">Win Rate</div>
+          <div class="value">${escapeHtml(formatPercent(backtest.winRatePct, 1))}</div>
+          <p class="subtle" style="margin-top: 10px;">Closed winners over all closed trades.</p>
+        </div>
+        <div class="card">
+          <div class="label">Profit Factor</div>
+          <div class="value">${escapeHtml(formatNumber(backtest.profitFactor))}</div>
+          <p class="subtle" style="margin-top: 10px;">Gross profit divided by gross loss.</p>
+        </div>
+        <div class="card">
+          <div class="label">Annualized</div>
+          <div class="value ${backtest.annualizedPct > 0 ? 'positive' : backtest.annualizedPct < 0 ? 'negative' : ''}">${escapeHtml(formatPercent(backtest.annualizedPct))}</div>
+          <p class="subtle" style="margin-top: 10px;">Annualized rate implied by the replay.</p>
+        </div>
+      </section>
+
+      <section class="detail-grid">
+        <div class="panel">
+          <h2 class="section-title">Replay Assumptions</h2>
+          <div class="assumptions">
+            ${reportAssumptions.map((item) => `
+              <div class="assumption-row">
+                <span class="muted">${escapeHtml(item.label)}</span>
+                <strong>${escapeHtml(item.value)}</strong>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+        <div>
+          <div class="panel">
+            <h2 class="section-title">Diagnostics</h2>
+            ${warnings.length
+              ? `<div class="warnings">${warnings.map((warning) => `<div class="warning-row">${escapeHtml(warning)}</div>`).join('')}</div>`
+              : '<p class="subtle">No warnings were returned for the latest replay.</p>'}
+          </div>
+          <div class="panel">
+            <h2 class="section-title">Capital Snapshot</h2>
+            <div class="assumptions">
+              <div class="assumption-row">
+                <span class="muted">Starting equity</span>
+                <strong>${escapeHtml(formatCurrency(backtest.startEquityUsd))}</strong>
+              </div>
+              <div class="assumption-row">
+                <span class="muted">Final equity</span>
+                <strong>${escapeHtml(formatCurrency(backtest.finalEquityUsd))}</strong>
+              </div>
+              <div class="assumption-row">
+                <span class="muted">Trade count</span>
+                <strong>${escapeHtml(String(backtest.trades))}</strong>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" style="margin-top: 24px;">
+        <div style="display: flex; justify-content: space-between; gap: 16px; align-items: flex-start;">
+          <div>
+            <h2 class="section-title" style="margin-bottom: 8px;">Filled Executions</h2>
+            <p class="subtle">Every filled execution returned in the latest backtest ledger.</p>
+          </div>
+          <span class="eyebrow">${escapeHtml(`${tradeLog.length} rows`)}</span>
+        </div>
+        ${tradeLog.length
+          ? `<table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Side</th>
+                  <th>Level</th>
+                  <th>Executed</th>
+                  <th>Amount</th>
+                  <th>Notional</th>
+                  <th>PnL</th>
+                  <th>Reason</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${tradeLog.map((trade) => `
+                  <tr>
+                    <td data-label="Time">${escapeHtml(formatDateTime(trade.timestamp))}</td>
+                    <td data-label="Side"><span class="pill ${trade.side === 'buy' ? 'buy' : 'sell'}">${escapeHtml(trade.side)}</span></td>
+                    <td data-label="Level">${escapeHtml(formatCurrency(trade.level))}</td>
+                    <td data-label="Executed">${escapeHtml(formatCurrency(trade.execution_price))}</td>
+                    <td data-label="Amount">${escapeHtml(formatNumber(trade.amount, 6))}</td>
+                    <td data-label="Notional">${escapeHtml(formatCurrency(trade.notional_usd))}</td>
+                    <td data-label="PnL">${escapeHtml(trade.realized_pnl_usd == null ? 'Open leg' : formatCurrency(trade.realized_pnl_usd))}</td>
+                    <td data-label="Reason">${escapeHtml(trade.reason)}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>`
+          : '<p class="subtle" style="margin-top: 20px;">No filled executions were returned for this replay.</p>'}
+      </section>
+    </main>
+  </body>
+</html>`
+
+    const filename = [
+      'oscar-backtest-report',
+      slugifyFilePart(backtest.strategy),
+      slugifyFilePart(backtest.completedAt.slice(0, 10)),
+    ]
+      .filter(Boolean)
+      .join('-')
+
+    downloadTextFile(`${filename}.html`, reportHtml, 'text/html')
+    setFormError(undefined)
+    setSuccessNote('Backtest report downloaded with the latest trade results and filled executions.')
+  }
 
   return (
     <ProtectedShell
@@ -589,15 +1326,49 @@ function BacktestPage() {
         </div>
 
         <div className="rounded-[28px] border border-zinc-800/70 bg-zinc-950/80 p-6 shadow-[0_20px_60px_rgba(0,0,0,0.35)]">
-          <div className="flex items-start justify-between gap-3">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
             <div>
               <p className="text-xs uppercase tracking-[0.24em] text-zinc-500">Run Control</p>
               <h2 className="mt-2 text-2xl font-semibold tracking-tight text-zinc-100">
                 {strategyCopy.controlTitle}
               </h2>
             </div>
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-amber-300/20 bg-amber-400/10 text-amber-200">
-              <Icon icon="solar:sliders-minimalistic-linear" width={20} height={20} />
+            <div className="flex items-center gap-3 self-start">
+              <div className="rounded-full border border-zinc-800 bg-zinc-900/80 px-4 py-2 shadow-sm">
+                <div className="flex items-center gap-3">
+                  <span className="text-sm font-medium text-zinc-300">AI Pilot</span>
+                  <button
+                    aria-checked={isAiPilotEnabled}
+                    aria-label="Toggle AI Pilot"
+                    className={cx(
+                      'relative inline-flex h-6 w-11 rounded-full transition-colors focus:outline-none',
+                      isAiPilotEnabled ? 'bg-amber-300' : 'bg-zinc-800',
+                    )}
+                    role="switch"
+                    type="button"
+                    onClick={() => {
+                      setFormError(undefined)
+                      setSuccessNote(undefined)
+                      setAiDraftError(undefined)
+                      setIsAiPilotEnabled((current) => !current)
+                    }}
+                  >
+                    <span
+                      className={cx(
+                        'absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all',
+                        isAiPilotEnabled ? 'left-[22px]' : 'left-0.5',
+                      )}
+                    />
+                  </button>
+                </div>
+              </div>
+              <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-amber-300/20 bg-amber-400/10 text-amber-200">
+                <Icon
+                  icon={isAiPilotEnabled ? 'solar:stars-line-duotone' : 'solar:sliders-minimalistic-linear'}
+                  width={20}
+                  height={20}
+                />
+              </div>
             </div>
           </div>
 
@@ -608,33 +1379,51 @@ function BacktestPage() {
                 ['rebalance', 'Rebalance', 'solar:refresh-circle-linear'],
                 ['infinity-grid', 'Infinity Grid', 'solar:maximize-square-linear'],
               ] as const).map(([key, label, icon]) => (
-                <button
-                  key={key}
-                  type="button"
-                  className={cx(
-                    'flex items-center justify-between rounded-2xl border px-4 py-3 text-left transition',
-                    selectedStrategy === key
-                      ? 'border-amber-300/35 bg-amber-400/10 text-zinc-100'
-                      : 'border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200',
-                  )}
-                  onClick={() => {
-                    setFormError(undefined)
-                    setSuccessNote(undefined)
-                    setSelectedStrategy(key)
-                  }}
-                >
-                  <div>
-                    <p className="text-sm font-medium">{label}</p>
-                    <p className="mt-1 text-xs text-zinc-500">
-                      {key === 'grid'
-                        ? 'Range-based ladder replay'
-                        : key === 'rebalance'
-                          ? 'Allocation drift replay'
-                          : 'Two-sided geometric ladder replay'}
-                    </p>
-                  </div>
-                  <Icon icon={icon} width={18} height={18} />
-                </button>
+                (() => {
+                  const comparisonItem = strategyComparison?.strategies.find((item) => item.strategy === key)
+                  const isRecommended = comparisonItem?.recommended ?? false
+
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      className={cx(
+                        'flex items-center justify-between rounded-2xl border px-4 py-3 text-left transition',
+                        selectedStrategy === key
+                          ? 'border-amber-300/35 bg-amber-400/10 text-zinc-100'
+                          : 'border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200',
+                      )}
+                      onClick={() => {
+                        aiDraftRequestRef.current += 1
+                        setAiDraft(undefined)
+                        setAiDraftError(undefined)
+                        setFormError(undefined)
+                        setSuccessNote(undefined)
+                        setSelectedStrategy(key)
+                      }}
+                    >
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <p className="text-sm font-medium">{label}</p>
+                          {isAiPilotEnabled && isRecommended ? (
+                            <span className="rounded-full border border-amber-300/25 bg-amber-300/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.18em] text-amber-200">
+                              Recommended
+                            </span>
+                          ) : null}
+                        </div>
+                        <p className="mt-1 text-xs text-zinc-500">
+                          {comparisonItem?.summary
+                            ?? (key === 'grid'
+                              ? 'Range-based ladder replay'
+                              : key === 'rebalance'
+                                ? 'Allocation drift replay'
+                                : 'Two-sided geometric ladder replay')}
+                        </p>
+                      </div>
+                      <Icon icon={icon} width={18} height={18} />
+                    </button>
+                  )
+                })()
               ))}
             </div>
 
@@ -669,7 +1458,7 @@ function BacktestPage() {
                   placeholder="0.0005"
                 />
               </Field>
-              {selectedStrategy === 'grid' ? (
+              {!isAiPilotEnabled && selectedStrategy === 'grid' ? (
                 <>
                   <Field label="Grid count">
                     <input
@@ -749,7 +1538,7 @@ function BacktestPage() {
                     </div>
                   </div>
                 </>
-              ) : selectedStrategy === 'rebalance' ? (
+              ) : !isAiPilotEnabled && selectedStrategy === 'rebalance' ? (
                 <>
                   <Field label="Target BTC allocation (%)">
                     <input
@@ -776,7 +1565,7 @@ function BacktestPage() {
                     />
                   </Field>
                 </>
-              ) : (
+              ) : !isAiPilotEnabled ? (
                 <>
                   <Field label="Reference price">
                     <input
@@ -811,8 +1600,149 @@ function BacktestPage() {
                     />
                   </Field>
                 </>
-              )}
+              ) : null}
             </div>
+
+            {isAiPilotEnabled ? (
+              <div className="flex flex-col gap-5">
+                <div className="relative overflow-hidden rounded-[1.5rem] border border-amber-300/15 bg-[linear-gradient(135deg,rgba(245,158,11,0.16),rgba(217,119,6,0.05)_40%,rgba(9,9,11,0.94)_88%)] p-5 sm:p-6">
+                  <div className="absolute left-0 right-0 top-0 h-px bg-gradient-to-r from-white/0 via-white/30 to-white/0" />
+                  <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-xs font-medium uppercase tracking-[0.28em] text-amber-200">
+                          AI Pilot
+                        </p>
+                        {recCacheStatus ? (
+                          <span className={cx(
+                            'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide',
+                            recCacheStatus.is_llm_generated && recCacheStatus.is_fresh
+                              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
+                              : 'border-zinc-600/50 bg-zinc-800/50 text-zinc-400',
+                          )}>
+                            <span className={cx(
+                              'h-1.5 w-1.5 rounded-full',
+                              recCacheStatus.is_llm_generated && recCacheStatus.is_fresh ? 'bg-emerald-400' : 'bg-zinc-500',
+                            )} />
+                            {recCacheStatus.is_llm_generated
+                              ? recCacheStatus.is_fresh ? 'LLM · Fresh' : 'LLM · Stale'
+                              : 'Rule-based'}
+                          </span>
+                        ) : null}
+                        {recCacheStatus?.generated_at ? (
+                          <span className="text-[10px] text-zinc-500">
+                            Generated {new Date(recCacheStatus.generated_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
+                          </span>
+                        ) : null}
+                        {isComparingStrategies ? (
+                          <span className="text-[10px] uppercase tracking-[0.18em] text-zinc-500">
+                            Syncing strategy map...
+                          </span>
+                        ) : null}
+                      </div>
+                      <h4 className="mt-3 text-xl font-medium tracking-tight text-zinc-100 sm:text-2xl">
+                        {Number.isFinite(parsedCapitalUsd) && parsedCapitalUsd > 0
+                          ? aiDraft?.headline ?? 'Preparing the managed replay setup...'
+                          : 'Enter initial capital and AI Pilot will draft the replay.'}
+                      </h4>
+                      <p className="mt-3 max-w-2xl text-sm leading-6 text-zinc-300/80">
+                        {Number.isFinite(parsedCapitalUsd) && parsedCapitalUsd > 0
+                          ? aiDraft?.rationale
+                            ?? selectedStrategyComparison?.summary
+                            ?? 'The analyst engine is reading the current BTC regime and preparing a replay-ready setup.'
+                          : 'This mode uses the same recommendation engine as bot launch to pick the market-aware strategy and fill in the replay parameters.'}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 flex-col items-start gap-2 sm:items-end">
+                      <div className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-zinc-950/70 text-amber-200">
+                        {isAiDraftLoading ? (
+                          <Icon icon="solar:refresh-line-duotone" width={18} height={18} className="animate-spin" />
+                        ) : (
+                          <Icon icon="solar:stars-line-duotone" width={18} height={18} />
+                        )}
+                      </div>
+                      <button
+                        className="flex items-center gap-1 rounded-full border border-zinc-700/60 bg-zinc-900/80 px-2.5 py-1 text-[10px] font-medium text-zinc-400 transition-colors hover:border-zinc-600 hover:text-zinc-200"
+                        title="Refresh AI recommendations"
+                        type="button"
+                        onClick={async () => {
+                          setIsRefreshingRec(true)
+                          setAiDraft(undefined)
+                          setAiDraftError(undefined)
+                          try {
+                            const comparison = await getStrategyComparison({
+                              // @ts-ignore
+                              data: {
+                                startAt: aiPilotStartAt,
+                                endAt: aiPilotEndAt,
+                              },
+                            }).catch(() => undefined)
+                            if (comparison) {
+                              setStrategyComparison(comparison)
+                              setSelectedStrategy(comparison.recommendation)
+                            }
+                            setRecCacheStatus(null)
+                            setAiDraftRefreshKey((current) => current + 1)
+                          } catch (error) {
+                            setAiDraftError(
+                              error instanceof Error
+                                ? error.message
+                                : 'Unable to refresh AI recommendations right now.',
+                            )
+                          } finally {
+                            setIsRefreshingRec(false)
+                          }
+                        }}
+                      >
+                        <Icon icon="solar:refresh-line-duotone" width={10} height={10} className={isRefreshingRec ? 'animate-spin' : ''} />
+                        Refresh
+                      </button>
+                    </div>
+                  </div>
+
+                  {strategyComparison && strategyComparison.recommendation !== selectedStrategy ? (
+                    <div className="mt-5 rounded-[1rem] border border-amber-300/15 bg-zinc-950/45 px-4 py-3 text-sm text-zinc-300">
+                      AI currently prefers <span className="font-medium text-zinc-100">{getStrategyLabel(strategyComparison.recommendation)}</span> for the live regime, but it will still draft a {getStrategyLabel(selectedStrategy)} replay if you want to test that path instead.
+                    </div>
+                  ) : null}
+
+                  {aiDraft ? (
+                    <>
+                      <div className="mt-4 flex flex-wrap gap-2">
+                        {aiDraft.highlights.map((highlight) => (
+                          <span
+                            className="rounded-full border border-white/10 bg-zinc-950/60 px-3 py-1.5 text-xs text-zinc-300"
+                            key={highlight}
+                          >
+                            {highlight}
+                          </span>
+                        ))}
+                      </div>
+                      <div className="mt-5 grid gap-3 sm:grid-cols-2">
+                        {aiDraftMetrics.map((item) => (
+                          <div
+                            className="rounded-[1rem] border border-zinc-800/70 bg-zinc-950/60 px-4 py-3"
+                            key={item.label}
+                          >
+                            <p className="text-[11px] uppercase tracking-[0.2em] text-zinc-500">
+                              {item.label}
+                            </p>
+                            <p className="mt-2 text-sm font-medium text-zinc-100">{item.value}</p>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="mt-5 rounded-[1rem] border border-zinc-800/70 bg-zinc-950/50 px-4 py-3 text-sm text-zinc-400">
+                        <p className="font-medium text-zinc-100">Generated replay configuration</p>
+                        <p className="mt-2 leading-6">{aiDraft.configSummary}</p>
+                        <p className="mt-2 text-xs text-zinc-500">
+                          Switch AI Pilot off if you want to tweak any of these strategy-specific values manually before running the replay.
+                        </p>
+                      </div>
+                    </>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
 
             <div
               className={cx(
@@ -888,6 +1818,12 @@ function BacktestPage() {
               )}
             </div>
 
+            {aiDraftError ? (
+              <div className="rounded-2xl border border-rose-500/20 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
+                {aiDraftError}
+              </div>
+            ) : null}
+
             {formError ? (
               <div className="rounded-2xl border border-rose-500/20 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
                 {formError}
@@ -903,7 +1839,7 @@ function BacktestPage() {
             <div className="flex flex-wrap items-center gap-3">
               <button
                 className="inline-flex items-center gap-2 rounded-2xl bg-amber-300 px-5 py-3 text-sm font-semibold text-zinc-950 transition hover:bg-amber-200 disabled:cursor-not-allowed disabled:opacity-60"
-                disabled={isRunning}
+                disabled={isRunning || (isAiPilotEnabled && (isAiDraftLoading || !aiDraft))}
                 type="submit"
               >
                 <Icon
@@ -914,7 +1850,9 @@ function BacktestPage() {
                 {isRunning ? 'Running backtest...' : 'Run backtest'}
               </button>
               <p className="text-xs uppercase tracking-[0.2em] text-zinc-500">
-                All three strategies now run against the backend replay engine.
+                {isAiPilotEnabled
+                  ? 'AI Pilot keeps the replay inputs synced to the current capital and selected strategy.'
+                  : 'Manual mode is on. The replay uses exactly the values shown in the form.'}
               </p>
             </div>
           </form>
@@ -923,16 +1861,16 @@ function BacktestPage() {
 
       <section className="grid gap-6 xl:grid-cols-[1.15fr_0.85fr]">
         <div className="rounded-[28px] border border-zinc-800/70 bg-zinc-950/70 p-6">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <p className="text-xs uppercase tracking-[0.24em] text-zinc-500">Performance Strip</p>
-              <h2 className="mt-2 text-2xl font-semibold tracking-tight text-zinc-100">
-                Equity drift from realized fills
-              </h2>
-            </div>
-            <div className="rounded-full border border-zinc-800 bg-zinc-900/80 px-3 py-1 text-xs uppercase tracking-[0.18em] text-zinc-400">
-              {backtest?.periodLabel ?? 'No run yet'}
-            </div>
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <p className="text-xs uppercase tracking-[0.24em] text-zinc-500">Performance Strip</p>
+                <h2 className="mt-2 text-2xl font-semibold tracking-tight text-zinc-100">
+                  BTC history with execution overlay
+                </h2>
+              </div>
+              <div className="rounded-full border border-zinc-800 bg-zinc-900/80 px-3 py-1 text-xs uppercase tracking-[0.18em] text-zinc-400">
+                {backtest?.periodLabel ?? 'No run yet'}
+              </div>
           </div>
 
           {backtest ? (
@@ -950,26 +1888,64 @@ function BacktestPage() {
               >
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <p className="text-sm text-zinc-400">Capital evolution</p>
+                    <p className="text-sm text-zinc-400">BTC price path and fills</p>
                     <p className="mt-2 text-3xl font-semibold tracking-tight text-zinc-100">
-                      {formatCurrency(backtest.finalEquityUsd)}
+                      {priceWindow ? formatCurrency(priceWindow.end) : formatCurrency(backtest.finalEquityUsd)}
                     </p>
                   </div>
-                  <div className="text-right">
-                    <p className="text-xs uppercase tracking-[0.2em] text-zinc-500">Started</p>
-                    <p className="mt-2 text-sm text-zinc-200">{formatCurrency(backtest.startEquityUsd)}</p>
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <span className="inline-flex items-center gap-2 rounded-full border border-amber-400/20 bg-amber-400/10 px-3 py-1 text-xs uppercase tracking-[0.16em] text-amber-100">
+                      <span className="h-2 w-2 rounded-full bg-amber-300" />
+                      BTC Price
+                    </span>
+                    <span className="inline-flex items-center gap-2 rounded-full border border-sky-400/20 bg-sky-400/10 px-3 py-1 text-xs uppercase tracking-[0.16em] text-sky-100">
+                      <span className="h-2 w-2 rounded-full bg-sky-300" />
+                      Equity
+                    </span>
+                    <span className="inline-flex items-center gap-2 rounded-full border border-emerald-400/20 bg-emerald-500/10 px-3 py-1 text-xs uppercase tracking-[0.16em] text-emerald-200">
+                      <span className="h-2 w-2 rounded-full bg-emerald-300" />
+                      {buyTradeCount} buys
+                    </span>
+                    <span className="inline-flex items-center gap-2 rounded-full border border-rose-400/20 bg-rose-500/10 px-3 py-1 text-xs uppercase tracking-[0.16em] text-rose-200">
+                      <span className="h-2 w-2 rounded-full bg-rose-300" />
+                      {sellTradeCount} sells
+                    </span>
                   </div>
                 </div>
+
+                {priceWindow ? (
+                  <div className="mt-4 grid gap-3 md:grid-cols-3">
+                    <div className="rounded-2xl border border-zinc-800/70 bg-zinc-950/45 px-4 py-3">
+                      <p className="text-[11px] uppercase tracking-[0.2em] text-zinc-500">Window Open</p>
+                      <p className="mt-2 text-sm font-medium text-zinc-100">{formatCurrency(priceWindow.start)}</p>
+                    </div>
+                    <div className="rounded-2xl border border-zinc-800/70 bg-zinc-950/45 px-4 py-3">
+                      <p className="text-[11px] uppercase tracking-[0.2em] text-zinc-500">Window Close</p>
+                      <p className="mt-2 text-sm font-medium text-zinc-100">{formatCurrency(priceWindow.end)}</p>
+                    </div>
+                    <div className="rounded-2xl border border-zinc-800/70 bg-zinc-950/45 px-4 py-3">
+                      <p className="text-[11px] uppercase tracking-[0.2em] text-zinc-500">Capital Finish</p>
+                      <p className="mt-2 text-sm font-medium text-zinc-100">{formatCurrency(backtest.finalEquityUsd)}</p>
+                    </div>
+                  </div>
+                ) : null}
 
                 <div className="mt-6 overflow-hidden rounded-2xl border border-zinc-800/70 bg-zinc-950/70 p-4">
                   <Suspense
                     fallback={
-                      <div className="flex h-48 items-center justify-center text-sm text-zinc-500">
+                      <div className="flex h-72 items-center justify-center text-sm text-zinc-500">
                         Loading chart...
                       </div>
                     }
                   >
-                    <BacktestEquityChart data={equityChartData} isLightTheme={isLightTheme} />
+                    <BacktestEquityChart
+                      baselineEquity={backtest.startEquityUsd}
+                      className="h-72"
+                      data={equityChartData}
+                      isLightTheme={isLightTheme}
+                      priceData={priceChartData}
+                      tradeMarkers={tradeMarkers}
+                    />
                   </Suspense>
                 </div>
               </div>
@@ -1018,34 +1994,9 @@ function BacktestPage() {
               Backend replay settings
             </h2>
             <div className="mt-5 space-y-3">
-              <AssumptionRow label="Date range" value={backtest?.periodLabel ?? `${startDate} to ${endDate}`} />
-              <AssumptionRow label="Initial capital" value={formatCurrency(backtest?.startEquityUsd ?? Number(capitalUsd))} />
-              <AssumptionRow label="Fee rate" value={formatNumber(backtest?.feeRate ?? Number(feeRate), 4)} />
-              <AssumptionRow label="Slippage rate" value={formatNumber(backtest?.slippageRate ?? Number(slippageRate), 4)} />
-              {selectedStrategy === 'grid' ? (
-                <>
-                  <AssumptionRow label="Range" value={`${numberFormatter.format(Number(lowerPrice))} - ${numberFormatter.format(Number(upperPrice))}`} />
-                  <AssumptionRow label="Grid count" value={gridCount} />
-                  <AssumptionRow label="Levels in range" value={previewLevels.length ? String(previewLevels.length) : '--'} />
-                  <AssumptionRow label="Spacing" value={`${spacingPct}%`} />
-                  <AssumptionRow label="Upper stop" value={stopAtUpperEnabled ? 'Enabled' : backtest?.upperPriceStopTriggered ? 'Triggered' : 'Disabled'} />
-                  <AssumptionRow label="Stop-loss" value={stopLossEnabled ? `${stopLossPct}%` : backtest?.stopLossTriggered ? 'Triggered' : 'Disabled'} />
-                </>
-              ) : selectedStrategy === 'rebalance' ? (
-                <>
-                  <AssumptionRow label="Target BTC" value={`${targetBtcRatio}%`} />
-                  <AssumptionRow label="Drift threshold" value={`${rebalanceThresholdPct}%`} />
-                  <AssumptionRow label="Check interval" value={`${intervalMinutes} min`} />
-                </>
-              ) : (
-                <>
-                  <AssumptionRow label="Reference price" value={numberFormatter.format(Number(infinityReferencePrice))} />
-                  <AssumptionRow label="Spacing" value={`${infinitySpacingPct}%`} />
-                  <AssumptionRow label="Order size" value={formatCurrency(Number(infinityOrderSizeUsd))} />
-                  <AssumptionRow label="Levels per side" value={infinityLevelsPerSide} />
-                  <AssumptionRow label="Live entry bands" value={infinityPreviewLevels.length ? String(infinityPreviewLevels.length) : '--'} />
-                </>
-              )}
+              {reportAssumptions.map((item) => (
+                <AssumptionRow key={item.label} label={item.label} value={item.value} />
+              ))}
             </div>
           </div>
 
@@ -1081,15 +2032,26 @@ function BacktestPage() {
           <div>
             <p className="text-xs uppercase tracking-[0.24em] text-zinc-500">Trade Ledger</p>
             <h2 className="mt-2 text-2xl font-semibold tracking-tight text-zinc-100">
-              {selectedStrategy === 'grid'
+              {reportStrategy === 'grid'
                 ? 'Filled grid executions'
-                : selectedStrategy === 'rebalance'
+                : reportStrategy === 'rebalance'
                   ? 'Filled rebalance executions'
                   : 'Filled infinity grid executions'}
             </h2>
           </div>
-          <div className="rounded-full border border-zinc-800 bg-zinc-900/70 px-3 py-1 text-xs uppercase tracking-[0.18em] text-zinc-400">
-            {tradeLog.length} rows
+          <div className="flex items-center gap-3">
+            <button
+              className="inline-flex items-center gap-2 rounded-full border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-500 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={!backtest}
+              type="button"
+              onClick={handleExportReport}
+            >
+              <Icon icon="solar:document-download-linear" width={16} height={16} />
+              Export report
+            </button>
+            <div className="rounded-full border border-zinc-800 bg-zinc-900/70 px-3 py-1 text-xs uppercase tracking-[0.18em] text-zinc-400">
+              {tradeLog.length} rows
+            </div>
           </div>
         </div>
 

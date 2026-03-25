@@ -157,11 +157,34 @@ const btcFormatter = new Intl.NumberFormat('en-US', {
   maximumFractionDigits: 8,
 })
 
-const chartLabelFormatter = new Intl.DateTimeFormat('en-US', {
-  month: 'short',
-  day: 'numeric',
-  hour: 'numeric',
-})
+type PerformanceRange = '1H' | '1D' | '1W' | 'ALL'
+
+const performanceTickFormatters: Record<PerformanceRange, Intl.DateTimeFormat> = {
+  '1H': new Intl.DateTimeFormat('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+  }),
+  '1D': new Intl.DateTimeFormat('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+  }),
+  '1W': new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+  }),
+  ALL: new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }),
+}
+
+const performanceRangeWindowMs: Record<Exclude<PerformanceRange, 'ALL'>, number> = {
+  '1H': 60 * 60 * 1000,
+  '1D': 24 * 60 * 60 * 1000,
+  '1W': 7 * 24 * 60 * 60 * 1000,
+}
 
 const MIN_EFFECTIVE_ORDER_USD = 10
 
@@ -191,6 +214,41 @@ function formatPercent(value: number, digits = 2) {
 
 function formatBtc(value: number) {
   return `${btcFormatter.format(value)} BTC`
+}
+
+function filterPortfolioPerformance(
+  points: DashboardState['portfolioPerformance'],
+  range: PerformanceRange,
+) {
+  if (range === 'ALL' || points.length <= 2) {
+    return points
+  }
+
+  const latestTimestamp = new Date(points[points.length - 1]?.timestamp ?? '').getTime()
+  if (!Number.isFinite(latestTimestamp)) {
+    return points
+  }
+
+  const cutoff = latestTimestamp - performanceRangeWindowMs[range]
+  const firstVisibleIndex = points.findIndex((point) => new Date(point.timestamp).getTime() >= cutoff)
+
+  if (firstVisibleIndex <= 0) {
+    return points
+  }
+
+  return points.slice(firstVisibleIndex - 1)
+}
+
+function shouldShowPerformanceTick(index: number, total: number) {
+  if (index === 0 || index === total - 1) {
+    return true
+  }
+
+  if (total <= 6) {
+    return true
+  }
+
+  return index % Math.max(Math.floor(total / 5), 1) === 0
 }
 
 type BudgetAssessment = {
@@ -854,6 +912,7 @@ function DashboardPage() {
   const [isComparingStrategies, setIsComparingStrategies] = useState(false)
   const [actionError, setActionError] = useState<string>()
   const [searchValue, setSearchValue] = useState('')
+  const [selectedPerformanceRange, setSelectedPerformanceRange] = useState<PerformanceRange>('1W')
   const [selectedActiveBotId, setSelectedActiveBotId] = useState<string>()
   const [isStoppingBot, setIsStoppingBot] = useState(false)
   const [botControlFeedback, setBotControlFeedback] = useState<string>()
@@ -879,18 +938,30 @@ function DashboardPage() {
     totalBots: Object.keys(strategyLabels).length,
   }
 
-  const portfolioChartData = useMemo<BacktestEquityPoint[]>(
-    () =>
-      dashboard.portfolioPerformance.map((point, index, all) => ({
-        label:
-          index === 0 || index === all.length - 1 || index % Math.max(Math.floor(all.length / 4), 1) === 0
-            ? chartLabelFormatter.format(new Date(point.timestamp))
-            : '',
+  const portfolioChartData = useMemo<BacktestEquityPoint[]>(() => {
+    const visiblePoints = filterPortfolioPerformance(
+      dashboard.portfolioPerformance,
+      selectedPerformanceRange,
+    )
+    const formatter = performanceTickFormatters[selectedPerformanceRange]
+    let lastShownLabel = ''
+
+    return visiblePoints.map((point, index, all) => {
+      const nextLabel =
+        shouldShowPerformanceTick(index, all.length) ? formatter.format(new Date(point.timestamp)) : ''
+      const label = nextLabel !== lastShownLabel ? nextLabel : ''
+
+      if (label) {
+        lastShownLabel = label
+      }
+
+      return {
+        label,
         timestamp: point.timestamp,
         equity: point.equityUsd,
-      })),
-    [dashboard.portfolioPerformance],
-  )
+      }
+    })
+  }, [dashboard.portfolioPerformance, selectedPerformanceRange])
 
   const activityLog = useMemo(
     () =>
@@ -1603,16 +1674,17 @@ function DashboardPage() {
                 </p>
               </div>
               <div className="flex items-center rounded-lg border border-zinc-800 bg-zinc-900/80 p-0.5 text-xs font-normal">
-                {['1H', '1D', '1W', '1M', 'ALL'].map((timeframe, idx) => (
+                {(['1H', '1D', '1W', 'ALL'] as const).map((timeframe) => (
                   <button
                     className={cx(
                       'rounded-md px-3 py-1.5 transition-colors',
-                      idx === 2
+                      selectedPerformanceRange === timeframe
                         ? 'border border-zinc-700/50 bg-zinc-800 text-zinc-100 shadow-sm'
                         : 'text-zinc-400 hover:text-zinc-200',
                     )}
                     key={timeframe}
                     type="button"
+                    onClick={() => setSelectedPerformanceRange(timeframe)}
                   >
                     {timeframe}
                   </button>
@@ -1624,6 +1696,7 @@ function DashboardPage() {
               {portfolioChartData.length ? (
                 <BacktestEquityChart
                   className="h-full"
+                  baselineEquity={0}
                   data={portfolioChartData}
                   isLightTheme={effectiveTheme === 'light'}
                 />
