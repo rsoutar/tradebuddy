@@ -920,7 +920,6 @@ function DashboardPage() {
   const aiDraftRequestRef = useRef(0)
 
   const activeBots = dashboard.activeStrategies.length
-  const alertCount = dashboard.events.filter((event) => event.tone !== 'neutral').length
   const totalTradeCount = dashboard.activeStrategies.reduce(
     (sum, strategy) => sum + strategy.tradeCount,
     0,
@@ -1563,12 +1562,6 @@ function DashboardPage() {
 
             <div className="flex items-center gap-4">
               <MarketConnectionBadge connection={connection} market={market} />
-              <button className="relative p-1 text-zinc-400 transition-colors hover:text-zinc-100" type="button">
-                <Icon icon="solar:bell-linear" width={20} height={20} />
-                {alertCount > 0 ? (
-                  <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-rose-500" />
-                ) : null}
-              </button>
             </div>
           </>
         )}

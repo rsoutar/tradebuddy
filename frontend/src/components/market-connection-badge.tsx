@@ -1,16 +1,12 @@
+import { useMemo } from 'react'
 import { Icon } from '@iconify/react'
+import { useTranslation } from 'react-i18next'
+import { createCurrencyFormatter } from '../lib/locale'
 import type { MarketConnectionState, MarketState } from '../lib/session'
 
 function cx(...classes: Array<string | false | null | undefined>) {
   return classes.filter(Boolean).join(' ')
 }
-
-const currencyFormatter = new Intl.NumberFormat('en-US', {
-  style: 'currency',
-  currency: 'USD',
-  minimumFractionDigits: 0,
-  maximumFractionDigits: 0,
-})
 
 export function MarketConnectionBadge({
   connection,
@@ -19,6 +15,15 @@ export function MarketConnectionBadge({
   connection: MarketConnectionState
   market: MarketState
 }) {
+  const { i18n } = useTranslation()
+  const currencyFormatter = useMemo(
+    () =>
+      createCurrencyFormatter(i18n.resolvedLanguage, {
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 0,
+      }),
+    [i18n.resolvedLanguage],
+  )
   const healthy = connection.healthy
   return (
     <div

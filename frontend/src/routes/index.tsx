@@ -39,7 +39,7 @@ const metrics = [
 const features = [
   {
     title: 'Non-Custodial Security',
-    body: 'We never hold your funds. NEXUS connects directly to your preferred exchange via encrypted API keys with withdrawal permissions strictly disabled.',
+    body: 'We never hold your funds. GridMind AI connects directly to your preferred exchange via encrypted API keys with withdrawal permissions strictly disabled.',
     icon: 'solar:shield-keyhole-linear',
   },
   {
@@ -87,7 +87,7 @@ function HomePage() {
                 <Icon icon="solar:cpu-linear" width={20} height={20} />
               </span>
               <div>
-                <span className="text-lg font-semibold tracking-tighter">NEXUS</span>
+                <span className="text-lg font-semibold tracking-tighter">GridMind AI</span>
               </div>
             </Link>
             <div className="hidden items-center gap-6 text-sm text-zinc-400 md:flex">
@@ -358,7 +358,7 @@ function HomePage() {
               Ready to automate your trading?
             </h2>
             <p className="mt-6 text-lg font-light text-zinc-400">
-              Join thousands of traders using NEXUS to eliminate emotion and execute strategies with
+              Join thousands of traders using GridMind AI to eliminate emotion and execute strategies with
               mathematical precision.
             </p>
             <div className="mt-10 flex flex-col items-center justify-center gap-4 sm:flex-row">
@@ -383,7 +383,7 @@ function HomePage() {
         <div className="mx-auto flex w-full max-w-7xl flex-col items-center justify-between gap-6 px-6 md:flex-row">
           <div className="flex items-center gap-3 text-lg font-semibold tracking-tight text-zinc-100">
             <Icon className="text-indigo-400" icon="solar:cpu-linear" width={20} height={20} />
-            NEXUS
+            GridMind AI
           </div>
           <div className="flex items-center gap-6 text-sm font-light text-zinc-500">
             <Link className="transition-colors hover:text-zinc-300" to="/onboarding">
@@ -399,7 +399,7 @@ function HomePage() {
               Privacy
             </a>
           </div>
-          <p className="text-xs text-zinc-600">© 2026 NEXUS Technologies. All rights reserved.</p>
+          <p className="text-xs text-zinc-600">© 2026 GridMind AI Technologies. All rights reserved.</p>
         </div>
       </footer>
     </div>

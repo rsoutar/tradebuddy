@@ -1,7 +1,13 @@
 import { useState, type ReactNode } from 'react'
 import { Icon } from '@iconify/react'
 import { Link } from '@tanstack/react-router'
-import { getViewerSubtitle, protectedConnectionItems, protectedNavigationItems, protectedSystemItems, type ProtectedNavId } from '../lib/protected-route'
+import { useTranslation } from 'react-i18next'
+import {
+  getViewerSubtitle,
+  translateProtectedNavItems,
+  translateProtectedSystemItems,
+  type ProtectedNavId,
+} from '../lib/protected-route'
 import { logoutViewer, type LineUserProfile } from '../lib/session'
 import { useTheme } from '../lib/theme'
 
@@ -79,12 +85,15 @@ export function ProtectedShell({
   header,
   viewer,
 }: ProtectedShellProps) {
+  const { t } = useTranslation()
   const { effectiveTheme } = useTheme()
   const [isLoggingOut, setIsLoggingOut] = useState(false)
   const [isMenuOpen, setIsMenuOpen] = useState(false)
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false)
   const viewerSubtitle = getViewerSubtitle(viewer)
   const isLightTheme = effectiveTheme === 'light'
+  const navigationItems = translateProtectedNavItems(t)
+  const systemItems = translateProtectedSystemItems(t)
 
   async function handleLogout() {
     try {
@@ -112,7 +121,7 @@ export function ProtectedShell({
     >
       {isMenuOpen ? (
         <button
-          aria-label="Close navigation"
+          aria-label={t('shell.actions.closeNavigation')}
           className={cx(
             'fixed inset-0 z-20 md:hidden',
             isLightTheme ? 'bg-stone-950/10 backdrop-blur-[2px]' : 'bg-black/50',
@@ -129,7 +138,7 @@ export function ProtectedShell({
         )}
       >
         <div className="flex h-16 items-center border-b border-zinc-800/60 px-6">
-          <span className="text-lg font-medium uppercase tracking-tighter text-zinc-100">Nexus</span>
+          <span className="text-lg font-medium uppercase tracking-tighter text-zinc-100">GridMind AI</span>
           <span className="ml-2 rounded bg-zinc-800 px-1.5 py-0.5 text-xs font-normal text-zinc-400">
             v2.4
           </span>
@@ -137,9 +146,9 @@ export function ProtectedShell({
 
         <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4 text-sm font-normal">
           <p className="mb-2 mt-4 px-3 text-xs font-normal uppercase tracking-widest text-zinc-500">
-            Platform
+            {t('shell.sections.platform')}
           </p>
-          {protectedNavigationItems.map((item) => (
+          {navigationItems.map((item) => (
             <SidebarItem
               active={item.id === activeNavId}
               item={item}
@@ -149,16 +158,9 @@ export function ProtectedShell({
           ))}
 
           <p className="mb-2 mt-8 px-3 text-xs font-normal uppercase tracking-widest text-zinc-500">
-            Connections
+            {t('shell.sections.system')}
           </p>
-          {protectedConnectionItems.map((item) => (
-            <SidebarItem item={item} key={item.id} onClick={() => setIsMenuOpen(false)} />
-          ))}
-
-          <p className="mb-2 mt-8 px-3 text-xs font-normal uppercase tracking-widest text-zinc-500">
-            System
-          </p>
-          {protectedSystemItems.map((item) => (
+          {systemItems.map((item) => (
             <SidebarItem
               active={item.id === activeNavId}
               item={item}
@@ -171,7 +173,7 @@ export function ProtectedShell({
         <div className="relative border-t border-zinc-800/60 p-4">
           {isProfileMenuOpen ? (
             <button
-              aria-label="Close profile menu"
+              aria-label={t('shell.actions.closeProfileMenu')}
               className="fixed inset-0 z-20"
               type="button"
               onClick={() => setIsProfileMenuOpen(false)}
@@ -199,21 +201,6 @@ export function ProtectedShell({
               </div>
 
               <div className="p-2">
-                {[
-                  { label: 'Account', icon: 'solar:user-circle-linear' },
-                  { label: 'Billing', icon: 'solar:wallet-money-linear' },
-                  { label: 'Notifications', icon: 'solar:bell-linear' },
-                ].map((item) => (
-                  <button
-                    className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm text-zinc-300 transition hover:bg-zinc-900 hover:text-zinc-100"
-                    key={item.label}
-                    type="button"
-                    onClick={() => setIsProfileMenuOpen(false)}
-                  >
-                    <Icon icon={item.icon} width={17} height={17} className="text-zinc-500" />
-                    <span>{item.label}</span>
-                  </button>
-                ))}
 
                 <div className="my-2 border-t border-zinc-800/80" />
 
@@ -227,7 +214,7 @@ export function ProtectedShell({
                   }}
                 >
                   <Icon icon="solar:logout-2-linear" width={17} height={17} className="text-zinc-500" />
-                  <span>{isLoggingOut ? 'Logging out...' : 'Log out'}</span>
+                  <span>{isLoggingOut ? t('shell.actions.loggingOut') : t('shell.actions.logOut')}</span>
                 </button>
               </div>
             </div>

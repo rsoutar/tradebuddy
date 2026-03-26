@@ -1,26 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Icon } from '@iconify/react'
 import { createFileRoute } from '@tanstack/react-router'
+import { useTranslation } from 'react-i18next'
 import { MarketConnectionBadge } from '../components/market-connection-badge'
 import { ProtectedMenuButton, ProtectedShell } from '../components/protected-shell'
+import { createCurrencyFormatter, createDateFormatter, formatRelativeTime } from '../lib/locale'
 import { requireAuthenticatedViewer } from '../lib/protected-route'
 import { getConnectionStatus, getTradeHistory } from '../lib/session'
 import type { PaperTrade, StrategyKey, TradeHistoryState } from '../lib/session'
 import { Route as RootRoute } from './__root'
-
-const currencyFormatter = new Intl.NumberFormat('en-US', {
-  style: 'currency',
-  currency: 'USD',
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-})
-
-const dateTimeFormatter = new Intl.DateTimeFormat('en-US', {
-  month: 'short',
-  day: 'numeric',
-  hour: 'numeric',
-  minute: '2-digit',
-})
 
 export const Route = createFileRoute('/history')({
   beforeLoad: async () => {
@@ -40,12 +28,16 @@ function cx(...classes: Array<string | false | null | undefined>) {
   return classes.filter(Boolean).join(' ')
 }
 
-function formatCurrency(value: number) {
+function formatCurrency(value: number, currencyFormatter: Intl.NumberFormat) {
   return currencyFormatter.format(value)
 }
 
-function formatDateTime(timestamp?: string) {
-  if (!timestamp) return 'No trades yet'
+function formatDateTime(
+  timestamp: string | undefined,
+  dateTimeFormatter: Intl.DateTimeFormat,
+  emptyLabel: string,
+) {
+  if (!timestamp) return emptyLabel
   return dateTimeFormatter.format(new Date(timestamp))
 }
 
@@ -53,9 +45,12 @@ function formatAmount(value: number) {
   return value.toFixed(value < 1 ? 6 : 4)
 }
 
-function formatTradeStatus(status: PaperTrade['status']) {
-  if (status === 'pending') return 'Pending'
-  if (status === 'filled') return 'Filled'
+function formatTradeStatus(
+  status: PaperTrade['status'],
+  labels: { pending: string; filled: string; defaultPrefix: string },
+) {
+  if (status === 'pending') return labels.pending
+  if (status === 'filled') return labels.filled
   return status
     .split(/[-_\s]+/)
     .filter(Boolean)
@@ -63,25 +58,23 @@ function formatTradeStatus(status: PaperTrade['status']) {
     .join(' ')
 }
 
-function formatTimeAgo(timestamp?: string) {
-  if (!timestamp) return 'Never'
-
-  const date = new Date(timestamp)
-  const now = new Date()
-  const diffMs = now.getTime() - date.getTime()
-  const diffMins = Math.floor(diffMs / 60000)
-  const diffHours = Math.floor(diffMs / 3600000)
-  const diffDays = Math.floor(diffMs / 86400000)
-
-  if (diffMins < 1) return 'Just now'
-  if (diffMins < 60) return `${diffMins} min${diffMins > 1 ? 's' : ''} ago`
-  if (diffHours < 24) return `${diffHours} hour${diffHours > 1 ? 's' : ''} ago`
-  if (diffDays < 7) return `${diffDays} day${diffDays > 1 ? 's' : ''} ago`
-
-  return formatDateTime(timestamp)
+function formatTimeAgo(
+  timestamp: string | undefined,
+  language: string | undefined,
+  emptyLabel: string,
+  absoluteFormat: Intl.DateTimeFormatOptions,
+) {
+  if (!timestamp) return emptyLabel
+  return formatRelativeTime(timestamp, language, {
+    absoluteFormat,
+  })
 }
 
-function summarizeConfig(trade: PaperTrade) {
+function summarizeConfig(
+  trade: PaperTrade,
+  currencyFormatter: Intl.NumberFormat,
+  t: (key: string, options?: Record<string, unknown>) => string,
+) {
   if (trade.strategy !== 'grid') return trade.strategyLabel
 
   const lowerPrice = Number(trade.config.lower_price)
@@ -92,10 +85,10 @@ function summarizeConfig(trade: PaperTrade) {
 
   const stopLossLabel =
     stopLossEnabled && Number.isFinite(stopLossPct)
-      ? `Stop loss ${stopLossPct.toFixed(1)}%`
-      : 'Stop loss off'
+      ? t('history.table.stopLossEnabled', { value: stopLossPct.toFixed(1) })
+      : t('history.table.stopLossOff')
 
-  return `${gridCount} levels • ${formatCurrency(lowerPrice)}-${formatCurrency(upperPrice)} • ${stopLossLabel}`
+  return `${gridCount} ${t('history.table.levels')} • ${formatCurrency(lowerPrice, currencyFormatter)}-${formatCurrency(upperPrice, currencyFormatter)} • ${stopLossLabel}`
 }
 
 function SummaryCard({
@@ -135,6 +128,7 @@ function SummaryCard({
 }
 
 function TradeHistoryPage() {
+  const { t, i18n } = useTranslation()
   const loaderData = Route.useLoaderData() as {
     history: TradeHistoryState
     connection: Awaited<ReturnType<typeof getConnectionStatus>>
@@ -148,6 +142,26 @@ function TradeHistoryPage() {
   const [botFilter, setBotFilter] = useState<'all' | string>('all')
   const [page, setPage] = useState(1)
   const pageSize = 20
+  const language = i18n.resolvedLanguage
+  const currencyFormatter = useMemo(() => createCurrencyFormatter(language), [language])
+  const dateTimeFormatter = useMemo(
+    () =>
+      createDateFormatter(language, {
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      }),
+    [language],
+  )
+  const tradeStatusLabels = useMemo(
+    () => ({
+      pending: t('history.status.pending'),
+      filled: t('history.status.filled'),
+      defaultPrefix: t('history.status.defaultPrefix'),
+    }),
+    [t],
+  )
 
   const strategyOptions = useMemo(
     () => Array.from(new Set(history.trades.map((trade) => trade.strategy))),
@@ -206,9 +220,9 @@ function TradeHistoryPage() {
           <div className="flex items-center gap-4">
             <ProtectedMenuButton onClick={openMenu} />
             <div>
-              <p className="text-xs uppercase tracking-[0.24em] text-zinc-500">Trade History</p>
+              <p className="text-xs uppercase tracking-[0.24em] text-zinc-500">{t('history.header.eyebrow')}</p>
               <h1 className="text-lg font-medium tracking-tight text-zinc-100">
-                Paper trade ledger
+                {t('history.header.title')}
               </h1>
             </div>
           </div>
@@ -221,33 +235,31 @@ function TradeHistoryPage() {
     >
       <div className="grid gap-6 xl:grid-cols-[1.2fr_0.8fr]">
         <div className="rounded-xl border border-zinc-800/60 bg-zinc-900/40 p-6">
-          <p className="text-xs uppercase tracking-[0.24em] text-zinc-500">Ledger Overview</p>
+          <p className="text-xs uppercase tracking-[0.24em] text-zinc-500">{t('history.overview.eyebrow')}</p>
           <h2 className="mt-3 text-3xl font-medium tracking-tight text-zinc-100">
-            Audit every pending and filled paper order before trusting the behavior.
+            {t('history.overview.title')}
           </h2>
           <p className="mt-4 max-w-3xl text-sm leading-7 text-zinc-400">
-            This table is read directly from `paper_trades` in SQLite, so you can inspect the
-            ladder, side distribution, size progression, fill status, and the exact rationale
-            attached to each generated trade row.
+            {t('history.overview.description')}
           </p>
         </div>
 
         <div className="rounded-xl border border-zinc-800/60 bg-zinc-900/40 p-6">
-          <p className="text-xs uppercase tracking-[0.24em] text-zinc-500">Latest Activity</p>
+          <p className="text-xs uppercase tracking-[0.24em] text-zinc-500">{t('history.latest.eyebrow')}</p>
           <div className="mt-3 text-3xl font-medium tracking-tight text-zinc-100">
-            {formatDateTime(history.summary.latestTradeAt)}
+            {formatDateTime(history.summary.latestTradeAt, dateTimeFormatter, t('history.latest.empty'))}
           </div>
           <div className="mt-5 space-y-3 text-sm text-zinc-400">
             <div className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950/70 px-4 py-3">
-              <span>Active bots with trades</span>
+              <span>{t('history.latest.activeBots')}</span>
               <strong className="text-zinc-100">{history.summary.activeBotCount}</strong>
             </div>
             <div className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950/70 px-4 py-3">
-              <span>Paper runs launched</span>
+              <span>{t('history.latest.paperRuns')}</span>
               <strong className="text-zinc-100">{history.summary.paperRunCount}</strong>
             </div>
             <div className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950/70 px-4 py-3">
-              <span>Pending trade rows</span>
+              <span>{t('history.latest.pendingTrades')}</span>
               <strong className="text-zinc-100">{history.summary.pendingTrades}</strong>
             </div>
           </div>
@@ -256,28 +268,28 @@ function TradeHistoryPage() {
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <SummaryCard
-          detail="Every paper trade row stored for the signed-in account."
+          detail={t('history.cards.totalTradesDetail')}
           icon="solar:document-text-linear"
-          label="Total Trades"
+          label={t('history.cards.totalTrades')}
           value={String(history.summary.totalTrades)}
         />
         <SummaryCard
-          detail="Combined USD notional across the current paper-trade ledger."
+          detail={t('history.cards.totalNotionalDetail')}
           icon="solar:wallet-money-linear"
-          label="Total Notional"
-          value={formatCurrency(history.summary.totalNotionalUsd)}
+          label={t('history.cards.totalNotional')}
+          value={formatCurrency(history.summary.totalNotionalUsd, currencyFormatter)}
         />
         <SummaryCard
-          detail="Quick balance check for the generated ladder structure."
+          detail={t('history.cards.splitDetail')}
           icon="solar:sort-by-alphabet-linear"
-          label="Buy / Sell Split"
+          label={t('history.cards.split')}
           value={`${history.summary.buyTrades} / ${history.summary.sellTrades}`}
         />
         <SummaryCard
           accent={filteredTrades.length ? 'positive' : 'negative'}
-          detail="Rows visible after applying the active audit filters."
+          detail={t('history.cards.filteredDetail')}
           icon="solar:filter-linear"
-          label="Filtered Rows"
+          label={t('history.cards.filtered')}
           value={String(filteredTrades.length)}
         />
       </div>
@@ -285,30 +297,30 @@ function TradeHistoryPage() {
       <div className="rounded-xl border border-zinc-800/60 bg-zinc-900/40 p-6">
         <div className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
           <div>
-            <p className="text-xs uppercase tracking-[0.24em] text-zinc-500">Filters</p>
+            <p className="text-xs uppercase tracking-[0.24em] text-zinc-500">{t('history.filters.eyebrow')}</p>
             <h2 className="mt-2 text-2xl font-medium tracking-tight text-zinc-100">
-              Audit the ledger by bot, status, side, or rationale
+              {t('history.filters.title')}
             </h2>
           </div>
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
             <label className="flex flex-col gap-2 text-sm text-zinc-500">
-              Search
+              {t('history.filters.search')}
               <input
                 className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-4 py-3 text-zinc-100 outline-none transition placeholder:text-zinc-600 focus:border-zinc-600 focus:ring-1 focus:ring-zinc-600"
-                placeholder="Bot name, rationale, symbol..."
+                placeholder={t('history.filters.searchPlaceholder')}
                 type="text"
                 value={searchValue}
                 onChange={(event) => setSearchValue(event.target.value)}
               />
             </label>
             <label className="flex flex-col gap-2 text-sm text-zinc-500">
-              Strategy
+              {t('history.filters.strategy')}
               <select
                 className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-4 py-3 text-zinc-100 outline-none transition focus:border-zinc-600 focus:ring-1 focus:ring-zinc-600"
                 value={strategyFilter}
                 onChange={(event) => setStrategyFilter(event.target.value as 'all' | StrategyKey)}
               >
-                <option value="all">All strategies</option>
+                <option value="all">{t('history.filters.allStrategies')}</option>
                 {strategyOptions.map((strategy) => (
                   <option key={strategy} value={strategy}>
                     {strategy}
@@ -317,40 +329,40 @@ function TradeHistoryPage() {
               </select>
             </label>
             <label className="flex flex-col gap-2 text-sm text-zinc-500">
-              Side
+              {t('history.filters.side')}
               <select
                 className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-4 py-3 text-zinc-100 outline-none transition focus:border-zinc-600 focus:ring-1 focus:ring-zinc-600"
                 value={sideFilter}
                 onChange={(event) => setSideFilter(event.target.value as 'all' | 'buy' | 'sell')}
               >
-                <option value="all">All sides</option>
-                <option value="buy">Buy</option>
-                <option value="sell">Sell</option>
+                <option value="all">{t('history.filters.allSides')}</option>
+                <option value="buy">{t('history.side.buy')}</option>
+                <option value="sell">{t('history.side.sell')}</option>
               </select>
             </label>
             <label className="flex flex-col gap-2 text-sm text-zinc-500">
-              Status
+              {t('history.filters.status')}
               <select
                 className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-4 py-3 text-zinc-100 outline-none transition focus:border-zinc-600 focus:ring-1 focus:ring-zinc-600"
                 value={statusFilter}
                 onChange={(event) => setStatusFilter(event.target.value as 'all' | PaperTrade['status'])}
               >
-                <option value="all">All statuses</option>
+                <option value="all">{t('history.filters.allStatuses')}</option>
                 {statusOptions.map((status) => (
                   <option key={status} value={status}>
-                    {formatTradeStatus(status)}
+                    {formatTradeStatus(status, tradeStatusLabels)}
                   </option>
                 ))}
               </select>
             </label>
             <label className="flex flex-col gap-2 text-sm text-zinc-500">
-              Bot
+              {t('history.filters.bot')}
               <select
                 className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-4 py-3 text-zinc-100 outline-none transition focus:border-zinc-600 focus:ring-1 focus:ring-zinc-600"
                 value={botFilter}
                 onChange={(event) => setBotFilter(event.target.value)}
               >
-                <option value="all">All bots</option>
+                <option value="all">{t('history.filters.allBots')}</option>
                 {botOptions.map((bot) => (
                   <option key={bot} value={bot}>
                     {bot}
@@ -363,8 +375,11 @@ function TradeHistoryPage() {
 
         <div className="mt-6 flex flex-col gap-3 border-b border-zinc-800/40 px-1 pb-4 text-sm text-zinc-500 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            Showing {visibleRangeStart}-{visibleRangeEnd} of {filteredTrades.length} filtered trade
-            {filteredTrades.length === 1 ? '' : 's'}
+            {t('history.pagination.showing', {
+              start: visibleRangeStart,
+              end: visibleRangeEnd,
+              count: filteredTrades.length,
+            })}
           </div>
           <div className="flex items-center gap-2">
             <button
@@ -373,10 +388,10 @@ function TradeHistoryPage() {
               onClick={() => setPage((currentPage) => Math.max(1, currentPage - 1))}
               type="button"
             >
-              Previous
+              {t('common.actions.previous')}
             </button>
             <span className="rounded-lg border border-zinc-800/80 bg-zinc-950/70 px-3 py-2 text-zinc-200">
-              Page {page} of {totalPages}
+              {t('history.pagination.page', { page, total: totalPages })}
             </span>
             <button
               className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-40"
@@ -384,7 +399,7 @@ function TradeHistoryPage() {
               onClick={() => setPage((currentPage) => Math.min(totalPages, currentPage + 1))}
               type="button"
             >
-              Next
+              {t('common.actions.next')}
             </button>
           </div>
         </div>
@@ -395,15 +410,15 @@ function TradeHistoryPage() {
               <table className="min-w-full whitespace-nowrap text-left text-sm">
                 <thead className="border-b border-zinc-800/50 bg-zinc-900/20 text-xs uppercase tracking-wider text-zinc-500">
                   <tr>
-                    <th className="px-5 py-3">Time</th>
-                    <th className="px-5 py-3">Bot / Config</th>
-                    <th className="px-5 py-3">Side</th>
-                    <th className="px-5 py-3">Order</th>
-                    <th className="px-5 py-3">Price</th>
-                    <th className="px-5 py-3">Amount</th>
-                    <th className="px-5 py-3">Notional</th>
-                    <th className="px-5 py-3">Rationale</th>
-                    <th className="px-5 py-3">Status</th>
+                    <th className="px-5 py-3">{t('history.table.time')}</th>
+                    <th className="px-5 py-3">{t('history.table.botConfig')}</th>
+                    <th className="px-5 py-3">{t('history.table.side')}</th>
+                    <th className="px-5 py-3">{t('history.table.order')}</th>
+                    <th className="px-5 py-3">{t('history.table.price')}</th>
+                    <th className="px-5 py-3">{t('history.table.amount')}</th>
+                    <th className="px-5 py-3">{t('history.table.notional')}</th>
+                    <th className="px-5 py-3">{t('history.table.rationale')}</th>
+                    <th className="px-5 py-3">{t('history.table.status')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -416,15 +431,20 @@ function TradeHistoryPage() {
                       key={trade.id}
                     >
                       <td className="px-5 py-4 text-zinc-500">
-                        <div>{formatDateTime(trade.createdAt)}</div>
+                        <div>{formatDateTime(trade.createdAt, dateTimeFormatter, t('history.latest.empty'))}</div>
                         <div className="mt-1 text-xs uppercase tracking-[0.18em] text-zinc-600">
-                          {formatTimeAgo(trade.createdAt)}
+                          {formatTimeAgo(
+                            trade.createdAt,
+                            language,
+                            t('common.never'),
+                            { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' },
+                          )}
                         </div>
                       </td>
                       <td className="px-5 py-4">
                         <div className="font-medium text-zinc-100">{trade.botName}</div>
                         <div className="mt-1 max-w-xs text-xs leading-5 text-zinc-500">
-                          {summarizeConfig(trade)}
+                          {summarizeConfig(trade, currencyFormatter, t)}
                         </div>
                       </td>
                       <td className="px-5 py-4">
@@ -436,7 +456,7 @@ function TradeHistoryPage() {
                               : 'bg-rose-500/12 text-rose-300',
                           )}
                         >
-                          {trade.side}
+                          {trade.side === 'buy' ? t('history.side.buy') : t('history.side.sell')}
                         </span>
                       </td>
                       <td className="px-5 py-4 text-zinc-400">
@@ -446,11 +466,11 @@ function TradeHistoryPage() {
                         </div>
                       </td>
                       <td className="px-5 py-4 font-medium text-zinc-100">
-                        {formatCurrency(trade.price)}
+                        {formatCurrency(trade.price, currencyFormatter)}
                       </td>
                       <td className="px-5 py-4 text-zinc-400">{formatAmount(trade.amount)}</td>
                       <td className="px-5 py-4 font-medium text-zinc-100">
-                        {formatCurrency(trade.notionalUsd)}
+                        {formatCurrency(trade.notionalUsd, currencyFormatter)}
                       </td>
                       <td className="px-5 py-4">
                         <div className="max-w-md whitespace-normal leading-6 text-zinc-400">
@@ -466,7 +486,7 @@ function TradeHistoryPage() {
                               : 'bg-amber-500/12 text-amber-200',
                           )}
                         >
-                          {formatTradeStatus(trade.status)}
+                          {formatTradeStatus(trade.status, tradeStatusLabels)}
                         </span>
                       </td>
                     </tr>
@@ -480,11 +500,10 @@ function TradeHistoryPage() {
                 <Icon icon="solar:history-linear" width={24} height={24} />
               </div>
               <h3 className="mt-5 text-2xl font-medium tracking-tight text-zinc-100">
-                No trades match the current filters
+                {t('history.empty.title')}
               </h3>
               <p className="mt-3 text-sm leading-6 text-zinc-500">
-                Clear the filters or start another paper bot from the dashboard to generate more
-                paper-trade rows.
+                {t('history.empty.description')}
               </p>
             </div>
           )}

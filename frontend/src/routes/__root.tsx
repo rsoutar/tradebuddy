@@ -10,7 +10,7 @@ import {
   useRouterState,
 } from '@tanstack/react-router'
 import { TanStackRouterDevtools } from '@tanstack/react-router-devtools'
-import { I18nextProvider } from 'react-i18next'
+import { I18nextProvider, useTranslation } from 'react-i18next'
 import i18n from '../lib/i18n'
 import { isProtectedPathname } from '../lib/protected-route'
 import { getViewer, logoutViewer } from '../lib/session'
@@ -155,6 +155,7 @@ function RootComponent() {
 }
 
 function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
+  const { i18n } = useTranslation()
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   })
@@ -169,11 +170,11 @@ function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
       : 'app-body'
 
   return (
-    <html lang="en">
+    <html lang={i18n.resolvedLanguage || 'en'}>
       <head>
         <HeadContent />
       </head>
-      <body className={bodyClassName}>
+      <body suppressHydrationWarning className={bodyClassName}>
         {children}
         <Scripts />
       </body>

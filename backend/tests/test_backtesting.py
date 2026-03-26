@@ -251,6 +251,7 @@ def test_rebalance_backtest_runner_executes_interval_rebalances(tmp_path: Path) 
     assert any(trade["side"] == "buy" for trade in result.trade_log)
     assert any(trade["side"] == "sell" for trade in result.trade_log)
     assert result.start_equity_usd == 100.0
+    assert result.to_summary()["initialBtcRatioPct"] == 50.0
     assert result.warnings == []
 
 

@@ -419,8 +419,64 @@ function BacktestPage() {
     [tradeLog],
   )
 
-  const buyTradeCount = tradeLog.filter((trade) => trade.side === 'buy').length
-  const sellTradeCount = tradeLog.filter((trade) => trade.side === 'sell').length
+  const openingAllocation = useMemo(() => {
+    if (backtest?.strategy !== 'rebalance') {
+      return null
+    }
+
+    const initialRatioPct = backtest.initialBtcRatioPct
+    const openingPrice = backtest.priceCurve?.[0]?.price
+    if (
+      initialRatioPct == null ||
+      !Number.isFinite(initialRatioPct) ||
+      initialRatioPct <= 0 ||
+      !Number.isFinite(backtest.startEquityUsd) ||
+      !Number.isFinite(openingPrice) ||
+      openingPrice <= 0
+    ) {
+      return null
+    }
+
+    const notionalUsd = backtest.startEquityUsd * (initialRatioPct / 100)
+    if (!Number.isFinite(notionalUsd) || notionalUsd <= 0) {
+      return null
+    }
+
+    return {
+      btcAmount: notionalUsd / openingPrice,
+      executionPrice: openingPrice,
+      notionalUsd,
+    }
+  }, [
+    backtest?.initialBtcRatioPct,
+    backtest?.priceCurve,
+    backtest?.startEquityUsd,
+    backtest?.startedAt,
+    backtest?.strategy,
+  ])
+  const openingAllocationTrade = useMemo<BacktestTradeRecord | null>(() => {
+    if (!openingAllocation) {
+      return null
+    }
+
+    return {
+      timestamp: backtest?.startedAt ?? backtest?.priceCurve?.[0]?.timestamp ?? backtest?.completedAt ?? '',
+      side: 'buy',
+      level: openingAllocation.executionPrice,
+      execution_price: openingAllocation.executionPrice,
+      amount: openingAllocation.btcAmount,
+      notional_usd: openingAllocation.notionalUsd,
+      fee_usd: 0,
+      realized_pnl_usd: null,
+      reason: 'Opening rebalance allocation seeded the target BTC mix at replay start.',
+    }
+  }, [backtest?.priceCurve, backtest?.startedAt, openingAllocation])
+  const ledgerTradeLog = useMemo(
+    () => (openingAllocationTrade ? [openingAllocationTrade, ...tradeLog] : tradeLog),
+    [openingAllocationTrade, tradeLog],
+  )
+  const ledgerBuyTradeCount = ledgerTradeLog.filter((trade) => trade.side === 'buy').length
+  const ledgerSellTradeCount = ledgerTradeLog.filter((trade) => trade.side === 'sell').length
   const priceWindow = priceChartData.length
     ? {
         start: priceChartData[0]?.price ?? 0,
@@ -1136,7 +1192,7 @@ function BacktestPage() {
           </div>
           <div class="card">
             <div class="label">Filled Executions</div>
-            <div class="value">${escapeHtml(String(tradeLog.length))}</div>
+            <div class="value">${escapeHtml(String(ledgerTradeLog.length))}</div>
           </div>
         </div>
       </section>
@@ -1227,7 +1283,7 @@ function BacktestPage() {
               </div>
               <div class="assumption-row">
                 <span class="muted">Trade count</span>
-                <strong>${escapeHtml(String(backtest.trades))}</strong>
+                <strong>${escapeHtml(String(ledgerTradeLog.length))}</strong>
               </div>
             </div>
           </div>
@@ -1241,12 +1297,14 @@ function BacktestPage() {
             <p class="subtle">${escapeHtml(
               showPairedPnl
                 ? 'FIFO PnL reflects inventory accounting. Grid PnL reflects completed buy-to-sell rung pairs.'
+                : backtest.strategy === 'rebalance'
+                  ? 'The ledger below includes the opening allocation followed by each rebalance fill during the replay.'
                 : 'Every filled execution returned in the latest backtest ledger.',
             )}</p>
           </div>
-          <span class="eyebrow">${escapeHtml(`${tradeLog.length} rows`)}</span>
+          <span class="eyebrow">${escapeHtml(`${ledgerTradeLog.length} rows`)}</span>
         </div>
-        ${tradeLog.length
+        ${ledgerTradeLog.length
           ? `<table>
               <thead>
                 <tr>
@@ -1262,7 +1320,7 @@ function BacktestPage() {
                 </tr>
               </thead>
               <tbody>
-                ${tradeLog.map((trade) => `
+                ${ledgerTradeLog.map((trade) => `
                   <tr>
                     <td data-label="Time">${escapeHtml(formatDateTime(trade.timestamp))}</td>
                     <td data-label="Side"><span class="pill ${trade.side === 'buy' ? 'buy' : 'sell'}">${escapeHtml(trade.side)}</span></td>
@@ -1974,11 +2032,11 @@ function BacktestPage() {
                     </span>
                     <span className="inline-flex items-center gap-2 rounded-full border border-emerald-400/20 bg-emerald-500/10 px-3 py-1 text-xs uppercase tracking-[0.16em] text-emerald-200">
                       <span className="h-2 w-2 rounded-full bg-emerald-300" />
-                      {buyTradeCount} buys
+                      {ledgerBuyTradeCount} buys
                     </span>
                     <span className="inline-flex items-center gap-2 rounded-full border border-rose-400/20 bg-rose-500/10 px-3 py-1 text-xs uppercase tracking-[0.16em] text-rose-200">
                       <span className="h-2 w-2 rounded-full bg-rose-300" />
-                      {sellTradeCount} sells
+                      {ledgerSellTradeCount} sells
                     </span>
                   </div>
                 </div>
@@ -2130,12 +2188,12 @@ function BacktestPage() {
               Export report
             </button>
             <div className="rounded-full border border-zinc-800 bg-zinc-900/70 px-3 py-1 text-xs uppercase tracking-[0.18em] text-zinc-400">
-              {tradeLog.length} rows
+              {ledgerTradeLog.length} rows
             </div>
           </div>
         </div>
 
-        {tradeLog.length ? (
+        {ledgerTradeLog.length ? (
           <div className="mt-6 overflow-x-auto">
             <table className="min-w-full border-separate border-spacing-y-2 text-sm">
               <thead>
@@ -2152,7 +2210,7 @@ function BacktestPage() {
                 </tr>
               </thead>
               <tbody>
-                {tradeLog.map((trade) => (
+                {ledgerTradeLog.map((trade) => (
                   <tr key={`${trade.timestamp}-${trade.side}-${trade.level}`} className="rounded-2xl bg-zinc-900/60">
                     <td className="rounded-l-2xl px-4 py-3 text-zinc-300">{formatDateTime(trade.timestamp)}</td>
                     <td className="px-4 py-3">

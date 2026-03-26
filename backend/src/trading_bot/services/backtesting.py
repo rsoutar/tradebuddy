@@ -264,6 +264,7 @@ class RebalanceBacktestRunner:
             upper_price_stop_triggered=False,
             warnings=warnings,
             trade_log=[self._serialize_trade(trade) for trade in trade_log],
+            initial_btc_ratio=config.target_btc_ratio,
             equity_curve=equity_timeline,
             price_curve=_build_price_curve(candles),
             remaining_btc=remaining_btc,

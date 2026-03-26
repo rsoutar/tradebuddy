@@ -2,9 +2,11 @@ import { Icon } from '@iconify/react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
+import { useTranslation } from 'react-i18next'
 import remarkGfm from 'remark-gfm'
 import { MarketConnectionBadge } from '../components/market-connection-badge'
 import { ProtectedMenuButton, ProtectedShell } from '../components/protected-shell'
+import { formatRelativeTime } from '../lib/locale'
 import { requireAuthenticatedViewer } from '../lib/protected-route'
 import { getConnectionStatus } from '../lib/session'
 import {
@@ -15,13 +17,13 @@ import {
 } from '../hooks/use-ai-chat'
 import { Route as RootRoute } from './__root'
 
-const SUGGESTED_PROMPTS = [
-  'What is the current BTC volatility regime and what grid settings suit it?',
-  'Run a backtest on grid bot with 8 grids and 2% spacing over the last 90 days.',
-  'Compare rebalance vs infinity-grid for current market conditions.',
-  'What is my paper trading account status right now?',
-  'Summarize historical BTC/USDT price data and key support/resistance levels.',
-]
+const SUGGESTED_PROMPT_KEYS = [
+  'ai.suggestedPrompts.volatility',
+  'ai.suggestedPrompts.backtest',
+  'ai.suggestedPrompts.compare',
+  'ai.suggestedPrompts.account',
+  'ai.suggestedPrompts.history',
+] as const
 
 export const Route = createFileRoute('/ai')({
   beforeLoad: async () => {
@@ -32,6 +34,7 @@ export const Route = createFileRoute('/ai')({
 })
 
 function AIPage() {
+  const { t } = useTranslation()
   const viewer = RootRoute.useLoaderData()
   const connection = Route.useLoaderData()
   const {
@@ -51,6 +54,7 @@ function AIPage() {
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const suggestedPrompts = SUGGESTED_PROMPT_KEYS.map((key) => t(key))
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -108,13 +112,13 @@ function AIPage() {
             <button
               onClick={() => setSidebarOpen((v) => !v)}
               className="hidden text-zinc-400 transition-colors hover:text-zinc-100 md:inline-flex"
-              title={sidebarOpen ? 'Hide history' : 'Show history'}
+              title={sidebarOpen ? t('ai.actions.hideHistory') : t('ai.actions.showHistory')}
             >
               <Icon icon="solar:sidebar-minimalistic-linear" width={20} height={20} />
             </button>
             <div>
-              <p className="text-xs uppercase tracking-[0.24em] text-zinc-500">Research</p>
-              <h1 className="text-lg font-medium tracking-tight text-zinc-100">AI analyst desk</h1>
+              <p className="text-xs uppercase tracking-[0.24em] text-zinc-500">{t('ai.header.eyebrow')}</p>
+              <h1 className="text-lg font-medium tracking-tight text-zinc-100">{t('ai.header.title')}</h1>
             </div>
           </div>
           <div className="flex items-center gap-3">
@@ -122,7 +126,7 @@ function AIPage() {
               onClick={handleNewChat}
               className="rounded-lg border border-zinc-800 px-3 py-1.5 text-xs text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
             >
-              New chat
+              {t('ai.actions.newChat')}
             </button>
             <MarketConnectionBadge connection={connection.connection} market={connection.market} />
           </div>
@@ -135,12 +139,12 @@ function AIPage() {
           <div className="hidden w-64 shrink-0 flex-col rounded-xl border border-zinc-800/60 bg-zinc-900/40 md:flex">
             <div className="flex items-center justify-between border-b border-zinc-800/60 px-4 py-3">
               <span className="text-xs font-medium uppercase tracking-wider text-zinc-500">
-                History
+                {t('ai.sidebar.history')}
               </span>
               <button
                 onClick={handleNewChat}
                 className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
-                title="New chat"
+                title={t('ai.actions.newChat')}
               >
                 <Icon icon="solar:pen-new-square-linear" width={14} height={14} />
               </button>
@@ -167,7 +171,7 @@ function AIPage() {
                 />
               </div>
             ) : messages.length === 0 ? (
-              <EmptyState onPromptClick={handlePromptClick} />
+              <EmptyState onPromptClick={handlePromptClick} prompts={suggestedPrompts} />
             ) : (
               <div className="mx-auto max-w-3xl space-y-6">
                 {messages.map((msg, i) => (
@@ -191,7 +195,7 @@ function AIPage() {
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={handleKeyDown}
-                  placeholder="Ask about BTC strategy, settings, or market conditions..."
+                  placeholder={t('ai.input.placeholder')}
                   rows={1}
                   className="flex-1 resize-none bg-transparent text-sm text-zinc-100 placeholder:text-zinc-600 outline-none"
                   style={{ minHeight: '24px', maxHeight: '120px' }}
@@ -214,7 +218,7 @@ function AIPage() {
                 )}
               </div>
               <p className="mt-2 text-center text-[10px] text-zinc-600">
-                AI suggestions are not financial advice. Always verify before executing trades.
+                {t('ai.input.disclaimer')}
               </p>
             </div>
           </div>
@@ -233,13 +237,15 @@ function ConversationList({
   activeConversationId: string | null
   onSelect: (id: string) => void
 }) {
+  const { t, i18n } = useTranslation()
+
   if (conversations.length === 0) {
     return (
       <div className="flex flex-1 items-center justify-center px-4">
         <p className="text-center text-xs text-zinc-600">
-          No conversations yet.
+          {t('ai.sidebar.emptyTitle')}
           <br />
-          Start a new chat to begin.
+          {t('ai.sidebar.emptyDescription')}
         </p>
       </div>
     )
@@ -267,7 +273,9 @@ function ConversationList({
             />
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm">{conv.title}</p>
-              <p className="text-[10px] text-zinc-600">{relativeTime(conv.updatedAt)}</p>
+              <p className="text-[10px] text-zinc-600">
+                {formatRelativeTime(conv.updatedAt, i18n.resolvedLanguage, { style: 'short' })}
+              </p>
             </div>
           </button>
         )
@@ -276,36 +284,28 @@ function ConversationList({
   )
 }
 
-function relativeTime(iso: string): string {
-  const now = Date.now()
-  const then = new Date(iso).getTime()
-  const diffMs = now - then
-  const diffMin = Math.floor(diffMs / 60000)
-  const diffHour = Math.floor(diffMs / 3600000)
-  const diffDay = Math.floor(diffMs / 86400000)
+function EmptyState({
+  onPromptClick,
+  prompts,
+}: {
+  onPromptClick: (prompt: string) => void
+  prompts: string[]
+}) {
+  const { t } = useTranslation()
 
-  if (diffMin < 1) return 'Just now'
-  if (diffMin < 60) return `${diffMin}m ago`
-  if (diffHour < 24) return `${diffHour}h ago`
-  if (diffDay < 7) return `${diffDay}d ago`
-  return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
-}
-
-function EmptyState({ onPromptClick }: { onPromptClick: (prompt: string) => void }) {
   return (
     <div className="flex h-full flex-col items-center justify-center">
       <div className="mb-6 flex h-14 w-14 items-center justify-center rounded-2xl border border-zinc-800 bg-zinc-950/70">
         <Icon icon="solar:stars-line-duotone" width={24} height={24} className="text-zinc-400" />
       </div>
       <h2 className="mb-2 text-lg font-medium tracking-tight text-zinc-100">
-        Strategy analyst at your service
+        {t('ai.empty.title')}
       </h2>
       <p className="mb-8 max-w-md text-center text-sm text-zinc-500">
-        Ask about market conditions, strategy settings, backtests, or your paper trading status.
-        The agent pulls live data to give you specific, actionable analysis.
+        {t('ai.empty.description')}
       </p>
       <div className="grid w-full max-w-2xl gap-3 md:grid-cols-2 lg:grid-cols-3">
-        {SUGGESTED_PROMPTS.map((prompt) => (
+        {prompts.map((prompt) => (
           <button
             key={prompt}
             onClick={() => onPromptClick(prompt)}
@@ -383,6 +383,8 @@ const markdownComponents = {
 }
 
 function MessageBubble({ message }: { message: ChatMessage }) {
+  const { t } = useTranslation()
+
   if (message.role === 'user') {
     return (
       <div className="flex justify-end">
@@ -413,7 +415,7 @@ function MessageBubble({ message }: { message: ChatMessage }) {
         {!message.content && message.toolCalls?.some((tc) => tc.status === 'pending') && (
           <div className="flex items-center gap-2 text-xs text-zinc-600">
             <Icon icon="solar:refresh-line-duotone" width={12} height={12} className="animate-spin" />
-            Working...
+            {t('ai.messages.working')}
           </div>
         )}
       </div>
@@ -422,13 +424,14 @@ function MessageBubble({ message }: { message: ChatMessage }) {
 }
 
 function ToolCallBadge({ toolCall }: { toolCall: ToolCallIndicator }) {
+  const { t } = useTranslation()
   const toolLabels: Record<string, string> = {
-    get_market_snapshot: 'Market snapshot',
-    compare_strategies: 'Comparing strategies',
-    evaluate_strategy: 'Strategy evaluation',
-    run_quick_backtest: 'Running backtest',
-    get_historical_summary: 'Historical data',
-    get_bot_status: 'Bot status',
+    get_market_snapshot: t('ai.tools.marketSnapshot'),
+    compare_strategies: t('ai.tools.compareStrategies'),
+    evaluate_strategy: t('ai.tools.strategyEvaluation'),
+    run_quick_backtest: t('ai.tools.runningBacktest'),
+    get_historical_summary: t('ai.tools.historicalData'),
+    get_bot_status: t('ai.tools.botStatus'),
   }
   const label = toolLabels[toolCall.tool] ?? toolCall.tool
   const isDone = toolCall.status === 'done'
