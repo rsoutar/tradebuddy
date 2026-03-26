@@ -442,7 +442,80 @@ def test_infinity_grid_backtest_runner_executes_breakout_and_profit_take_cycles(
     assert result.stop_loss_triggered is False
 
 
-def test_infinity_grid_backtest_runner_extends_sell_ladder_higher_on_breakout(tmp_path: Path) -> None:
+def test_infinity_grid_backtest_runner_reports_fifo_and_paired_rung_pnl(
+    tmp_path: Path,
+) -> None:
+    write_archive(
+        tmp_path,
+        "BTCUSDT-15m-2024-01.zip",
+        [
+            [
+                "1704067200000",
+                "100.0",
+                "106.0",
+                "100.0",
+                "105.0",
+                "100.0",
+                "1704068099999",
+                "10000.0",
+                "100",
+                "50.0",
+                "5000.0",
+                "0",
+            ],
+            [
+                "1704068100000",
+                "105.0",
+                "105.0",
+                "99.0",
+                "100.0",
+                "100.0",
+                "1704068999999",
+                "10000.0",
+                "100",
+                "50.0",
+                "5000.0",
+                "0",
+            ],
+            [
+                "1704069000000",
+                "100.0",
+                "106.0",
+                "100.0",
+                "105.0",
+                "100.0",
+                "1704069899999",
+                "10000.0",
+                "100",
+                "50.0",
+                "5000.0",
+                "0",
+            ],
+        ],
+    )
+
+    loader = BinanceHistoricalKlineLoader(data_dir=tmp_path)
+    runner = InfinityGridBacktestRunner(loader, fee_rate=0.0, slippage_rate=0.0)
+    result = runner.run(
+        InfinityGridBotConfig(
+            reference_price=100.0,
+            spacing_pct=5.0,
+            order_size_usd=20.0,
+            levels_per_side=2,
+        ),
+        initial_capital_usd=120.0,
+        start=datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc),
+        end=datetime(2024, 1, 1, 0, 45, tzinfo=timezone.utc),
+    )
+
+    sell_trades = [trade for trade in result.trade_log if trade["side"] == "sell"]
+    assert sell_trades[0]["paired_pnl_usd"] is None
+    assert sell_trades[0]["paired_pnl_label"] == "Seed inventory"
+    assert sell_trades[1]["paired_pnl_usd"] is not None
+    assert sell_trades[1]["paired_pnl_label"] == "Grid rung PnL"
+
+
+def test_infinity_grid_backtest_runner_waits_for_pullback_after_top_sell(tmp_path: Path) -> None:
     write_archive(
         tmp_path,
         "BTCUSDT-15m-2024-01.zip",
@@ -492,10 +565,80 @@ def test_infinity_grid_backtest_runner_extends_sell_ladder_higher_on_breakout(tm
         end=datetime(2024, 1, 1, 0, 30, tzinfo=timezone.utc),
     )
 
-    traded_levels = {trade["level"] for trade in result.trade_log if trade["side"] == "sell"}
-    assert 115.76 in traded_levels
-    assert any(level > 110.25 for level in traded_levels)
+    traded_levels = [trade["level"] for trade in result.trade_log if trade["side"] == "sell"]
+    assert traded_levels == [105.0, 110.25]
     assert result.stop_loss_triggered is False
+
+
+def test_infinity_grid_backtest_runner_rearms_higher_sell_after_pullback_into_shifted_buy(
+    tmp_path: Path,
+) -> None:
+    write_archive(
+        tmp_path,
+        "BTCUSDT-15m-2024-01.zip",
+        [
+            [
+                "1704067200000",
+                "100.0",
+                "115.0",
+                "100.0",
+                "114.0",
+                "100.0",
+                "1704068099999",
+                "10000.0",
+                "100",
+                "50.0",
+                "5000.0",
+                "0",
+            ],
+            [
+                "1704068100000",
+                "114.0",
+                "114.0",
+                "109.0",
+                "110.0",
+                "100.0",
+                "1704068999999",
+                "10000.0",
+                "100",
+                "50.0",
+                "5000.0",
+                "0",
+            ],
+            [
+                "1704069000000",
+                "110.0",
+                "117.0",
+                "110.0",
+                "116.0",
+                "100.0",
+                "1704069899999",
+                "10000.0",
+                "100",
+                "50.0",
+                "5000.0",
+                "0",
+            ],
+        ],
+    )
+
+    loader = BinanceHistoricalKlineLoader(data_dir=tmp_path)
+    runner = InfinityGridBacktestRunner(loader, fee_rate=0.0, slippage_rate=0.0)
+    result = runner.run(
+        InfinityGridBotConfig(
+            reference_price=100.0,
+            spacing_pct=5.0,
+            order_size_usd=20.0,
+            levels_per_side=2,
+        ),
+        initial_capital_usd=120.0,
+        start=datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc),
+        end=datetime(2024, 1, 1, 0, 45, tzinfo=timezone.utc),
+    )
+
+    trade_pairs = [(trade["side"], trade["level"]) for trade in result.trade_log]
+    assert ("buy", 110.25) in trade_pairs
+    assert ("sell", 115.76) in trade_pairs
 
 
 def test_infinity_grid_backtest_runner_does_not_rebuy_same_level_without_higher_sell(

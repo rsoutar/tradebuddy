@@ -32,6 +32,8 @@ class BacktestTrade:
     fee_usd: float
     realized_pnl_usd: float | None
     reason: str
+    paired_pnl_usd: float | None = None
+    paired_pnl_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -57,6 +59,8 @@ class BacktestResult:
     initial_btc_ratio: float | None = None
     equity_curve: list[dict[str, object]] | None = None
     price_curve: list[dict[str, object]] | None = None
+    remaining_btc: float | None = None
+    average_entry_price_usd: float | None = None
 
     def to_summary(self) -> dict[str, object]:
         payload = {
@@ -79,6 +83,10 @@ class BacktestResult:
             "warnings": self.warnings,
             "tradeLog": self.trade_log,
         }
+        if self.remaining_btc is not None:
+            payload["remainingBtc"] = self.remaining_btc
+        if self.average_entry_price_usd is not None:
+            payload["averageEntryPriceUsd"] = self.average_entry_price_usd
         if self.initial_btc_ratio is not None:
             payload["initialBtcRatioPct"] = round(self.initial_btc_ratio * 100, 2)
         if self.equity_curve is not None:
@@ -86,6 +94,21 @@ class BacktestResult:
         if self.price_curve is not None:
             payload["priceCurve"] = self.price_curve
         return payload
+
+
+def _remaining_btc_position(
+    btc_balance: float,
+    inventory_lots: list[tuple[float, float]],
+) -> tuple[float, float | None]:
+    remaining_btc = round(max(btc_balance, 0.0), 8)
+    if remaining_btc <= 0:
+        return 0.0, None
+
+    total_cost_usd = sum(amount * cost_basis_per_btc for amount, cost_basis_per_btc in inventory_lots)
+    if total_cost_usd <= 0:
+        return remaining_btc, None
+
+    return remaining_btc, round(total_cost_usd / remaining_btc, 2)
 
 
 def _build_price_curve(candles: list[HistoricalCandle]) -> list[dict[str, object]]:
@@ -220,6 +243,7 @@ class RebalanceBacktestRunner:
                 f"After that fill, the largest observed drift was {max_post_entry_drift * 100:.2f}%, "
                 f"below the configured {config.rebalance_threshold_pct:.2f}% threshold."
             )
+        remaining_btc, average_entry_price_usd = _remaining_btc_position(btc_balance, inventory_lots)
 
         return BacktestResult(
             strategy=StrategyType.REBALANCE.value,
@@ -242,6 +266,8 @@ class RebalanceBacktestRunner:
             trade_log=[self._serialize_trade(trade) for trade in trade_log],
             equity_curve=equity_timeline,
             price_curve=_build_price_curve(candles),
+            remaining_btc=remaining_btc,
+            average_entry_price_usd=average_entry_price_usd,
         )
 
     def default_window(self) -> tuple[datetime, datetime]:
@@ -438,6 +464,7 @@ class InfinityGridBacktestRunner:
         usdt_balance = capital * 0.5
         btc_balance = (capital * 0.5) / initial_price
         inventory_lots: list[tuple[float, float]] = [(btc_balance, initial_price)] if btc_balance > 0 else []
+        paired_sell_legs: dict[int, list[tuple[float, float]]] = {}
         realized_pnls: list[float] = []
         trade_log: list[BacktestTrade] = []
         warnings: list[str] = []
@@ -447,40 +474,28 @@ class InfinityGridBacktestRunner:
         ]
         final_mark_price = initial_price
         final_timestamp = candles[0].open_time
-        active_orders = self._initialize_active_orders(config, initial_price)
-        blocked_buy_indices: set[int] = set()
-        blocked_sell_indices: set[int] = set()
-        active_orders = self._maintain_active_window(
+        active_orders, lower_buy_index, upper_sell_index = self._initialize_active_orders(
             config,
             initial_price,
-            active_orders,
-            blocked_buy_indices=blocked_buy_indices,
-            blocked_sell_indices=blocked_sell_indices,
         )
 
         for candle in candles:
             path = self._candle_path(candle)
             for segment_start, segment_end in zip(path, path[1:]):
-                usdt_balance, btc_balance = self._process_segment(
+                usdt_balance, btc_balance, lower_buy_index, upper_sell_index = self._process_segment(
                     candle=candle,
                     config=config,
                     active_orders=active_orders,
-                    blocked_buy_indices=blocked_buy_indices,
-                    blocked_sell_indices=blocked_sell_indices,
+                    lower_buy_index=lower_buy_index,
+                    upper_sell_index=upper_sell_index,
                     start_price=segment_start,
                     end_price=segment_end,
                     usdt_balance=usdt_balance,
                     btc_balance=btc_balance,
                     inventory_lots=inventory_lots,
+                    paired_sell_legs=paired_sell_legs,
                     trade_log=trade_log,
                     realized_pnls=realized_pnls,
-                )
-                active_orders = self._maintain_active_window(
-                    config,
-                    segment_end,
-                    active_orders,
-                    blocked_buy_indices=blocked_buy_indices,
-                    blocked_sell_indices=blocked_sell_indices,
                 )
 
             equity_curve.append(usdt_balance + (btc_balance * candle.close))
@@ -506,6 +521,7 @@ class InfinityGridBacktestRunner:
             (final_timestamp - candles[0].open_time).total_seconds() / 86_400,
             1 / 24,
         )
+        remaining_btc, average_entry_price_usd = _remaining_btc_position(btc_balance, inventory_lots)
 
         return BacktestResult(
             strategy=StrategyType.INFINITY_GRID.value,
@@ -528,6 +544,8 @@ class InfinityGridBacktestRunner:
             trade_log=[self._serialize_trade(trade) for trade in trade_log],
             equity_curve=equity_timeline,
             price_curve=_build_price_curve(candles),
+            remaining_btc=remaining_btc,
+            average_entry_price_usd=average_entry_price_usd,
         )
 
     def default_window(self) -> tuple[datetime, datetime]:
@@ -543,33 +561,16 @@ class InfinityGridBacktestRunner:
         self,
         config: InfinityGridBotConfig,
         initial_price: float,
-    ) -> dict[int, str]:
+    ) -> tuple[dict[int, str], int, int]:
         pivot = config.index_below(initial_price)
+        lower_buy_index = pivot - config.levels_per_side + 1
+        upper_sell_index = pivot + config.levels_per_side
         active_orders: dict[int, str] = {}
-        for offset in range(config.levels_per_side):
-            active_orders[pivot - offset] = OrderSide.BUY.value
-            active_orders[pivot + 1 + offset] = OrderSide.SELL.value
-        return active_orders
-
-    def _maintain_active_window(
-        self,
-        config: InfinityGridBotConfig,
-        current_price: float,
-        active_orders: dict[int, str],
-        *,
-        blocked_buy_indices: set[int],
-        blocked_sell_indices: set[int],
-    ) -> dict[int, str]:
-        pivot = config.index_below(current_price)
-        for offset in range(config.levels_per_side):
-            buy_index = pivot - offset
-            if buy_index not in blocked_buy_indices:
-                active_orders.setdefault(buy_index, OrderSide.BUY.value)
-
-            sell_index = pivot + 1 + offset
-            if sell_index not in blocked_sell_indices:
-                active_orders.setdefault(sell_index, OrderSide.SELL.value)
-        return active_orders
+        for index in range(lower_buy_index, pivot + 1):
+            active_orders[index] = OrderSide.BUY.value
+        for index in range(pivot + 1, upper_sell_index + 1):
+            active_orders[index] = OrderSide.SELL.value
+        return active_orders, lower_buy_index, upper_sell_index
 
     def _process_segment(
         self,
@@ -577,18 +578,19 @@ class InfinityGridBacktestRunner:
         candle: HistoricalCandle,
         config: InfinityGridBotConfig,
         active_orders: dict[int, str],
-        blocked_buy_indices: set[int],
-        blocked_sell_indices: set[int],
+        lower_buy_index: int,
+        upper_sell_index: int,
         start_price: float,
         end_price: float,
         usdt_balance: float,
         btc_balance: float,
         inventory_lots: list[tuple[float, float]],
+        paired_sell_legs: dict[int, list[tuple[float, float]]],
         trade_log: list[BacktestTrade],
         realized_pnls: list[float],
-    ) -> tuple[float, float]:
+    ) -> tuple[float, float, int, int]:
         if end_price == start_price:
-            return usdt_balance, btc_balance
+            return usdt_balance, btc_balance, lower_buy_index, upper_sell_index
 
         moving_up = end_price > start_price
         current_price = start_price
@@ -601,7 +603,7 @@ class InfinityGridBacktestRunner:
                 moving_up=moving_up,
             )
             if next_index is None:
-                return usdt_balance, btc_balance
+                return usdt_balance, btc_balance, lower_buy_index, upper_sell_index
 
             level = config.level_at(next_index)
             side = active_orders[next_index]
@@ -618,19 +620,12 @@ class InfinityGridBacktestRunner:
                 usdt_balance = result["usdt_balance"]
                 btc_balance += result["amount"]
                 inventory_lots.append((result["amount"], result["cost_basis_per_btc"]))
+                paired_sell_legs.setdefault(next_index + 1, []).append(
+                    (result["amount"], result["cost_basis_per_btc"])
+                )
                 trade_log.append(result["trade"])
                 active_orders.pop(next_index, None)
-                blocked_buy_indices.add(next_index)
-                blocked_sell_indices.add(next_index)
-                blocked_sell_indices.discard(next_index + 1)
                 active_orders[next_index + 1] = OrderSide.SELL.value
-                active_orders = self._maintain_active_window(
-                    config,
-                    level,
-                    active_orders,
-                    blocked_buy_indices=blocked_buy_indices,
-                    blocked_sell_indices=blocked_sell_indices,
-                )
                 current_price = level
                 continue
 
@@ -640,6 +635,8 @@ class InfinityGridBacktestRunner:
                 order_size_usd=config.order_size_usd,
                 btc_balance=btc_balance,
                 inventory_lots=inventory_lots,
+                paired_sell_legs=paired_sell_legs,
+                sell_index=next_index,
             )
             if result is None:
                 current_price = level
@@ -649,17 +646,13 @@ class InfinityGridBacktestRunner:
             realized_pnls.append(result["realized_pnl"])
             trade_log.append(result["trade"])
             active_orders.pop(next_index, None)
-            blocked_sell_indices.add(next_index)
-            blocked_buy_indices.add(next_index)
-            blocked_buy_indices.discard(next_index - 1)
-            active_orders[next_index - 1] = OrderSide.BUY.value
-            active_orders = self._maintain_active_window(
-                config,
-                level,
-                active_orders,
-                blocked_buy_indices=blocked_buy_indices,
-                blocked_sell_indices=blocked_sell_indices,
-            )
+            if next_index >= upper_sell_index:
+                active_orders.pop(lower_buy_index, None)
+                lower_buy_index += 1
+                upper_sell_index += 1
+                active_orders[next_index] = OrderSide.BUY.value
+            else:
+                active_orders[next_index - 1] = OrderSide.BUY.value
             current_price = level
 
     def _next_triggered_index(
@@ -738,6 +731,8 @@ class InfinityGridBacktestRunner:
         order_size_usd: float,
         btc_balance: float,
         inventory_lots: list[tuple[float, float]],
+        paired_sell_legs: dict[int, list[tuple[float, float]]],
+        sell_index: int,
     ) -> dict[str, object] | None:
         execution_price = round(level * (1 - self._slippage_rate), 2)
         target_amount = order_size_usd / execution_price
@@ -750,6 +745,25 @@ class InfinityGridBacktestRunner:
         net_proceeds = gross_proceeds - fee_usd
         cost_basis = self._consume_inventory(inventory_lots, amount)
         realized_pnl = round(net_proceeds - cost_basis, 8)
+        paired_cost_basis, paired_amount = self._consume_paired_inventory(
+            paired_sell_legs.get(sell_index, []),
+            amount,
+        )
+        if sell_index in paired_sell_legs and not paired_sell_legs[sell_index]:
+            paired_sell_legs.pop(sell_index, None)
+
+        paired_pnl: float | None = None
+        paired_label = "Seed inventory"
+        if paired_amount > 0:
+            paired_gross_proceeds = paired_amount * execution_price
+            paired_fee_usd = paired_gross_proceeds * self._fee_rate
+            paired_net_proceeds = paired_gross_proceeds - paired_fee_usd
+            paired_pnl = round(paired_net_proceeds - paired_cost_basis, 8)
+            paired_label = (
+                "Grid rung PnL"
+                if paired_amount >= amount - 1e-9
+                else "Partially paired with seed inventory"
+            )
         return {
             "btc_balance": round(btc_balance - amount, 8),
             "net_proceeds": round(net_proceeds, 8),
@@ -764,6 +778,8 @@ class InfinityGridBacktestRunner:
                 fee_usd=round(fee_usd, 2),
                 realized_pnl_usd=round(realized_pnl, 2),
                 reason="Infinity grid sell level filled; the ladder re-armed a buy one step below.",
+                paired_pnl_usd=round(paired_pnl, 2) if paired_pnl is not None else None,
+                paired_pnl_label=paired_label,
             ),
         }
 
@@ -781,6 +797,27 @@ class InfinityGridBacktestRunner:
             else:
                 inventory_lots[0] = (lot_amount, lot_cost)
         return cost_basis
+
+    def _consume_paired_inventory(
+        self,
+        paired_lots: list[tuple[float, float]],
+        amount: float,
+    ) -> tuple[float, float]:
+        remaining = amount
+        matched_amount = 0.0
+        cost_basis = 0.0
+        while remaining > 0 and paired_lots:
+            lot_amount, lot_cost = paired_lots[0]
+            consumed = min(lot_amount, remaining)
+            cost_basis += consumed * lot_cost
+            matched_amount += consumed
+            lot_amount -= consumed
+            remaining -= consumed
+            if lot_amount <= 1e-9:
+                paired_lots.pop(0)
+            else:
+                paired_lots[0] = (lot_amount, lot_cost)
+        return cost_basis, matched_amount
 
     def _candle_path(self, candle: HistoricalCandle) -> list[float]:
         if candle.close >= candle.open:
@@ -938,6 +975,7 @@ class GridBacktestRunner:
             (final_open_time - candles[0].open_time).total_seconds() / 86_400,
             1 / 24,
         )
+        remaining_btc, average_entry_price_usd = _remaining_btc_position(btc_balance, inventory_lots)
 
         return BacktestResult(
             strategy=StrategyType.GRID.value,
@@ -961,6 +999,8 @@ class GridBacktestRunner:
             initial_btc_ratio=self._initial_btc_ratio,
             equity_curve=equity_timeline,
             price_curve=_build_price_curve(candles),
+            remaining_btc=remaining_btc,
+            average_entry_price_usd=average_entry_price_usd,
         )
 
     def default_window(self) -> tuple[datetime, datetime]:

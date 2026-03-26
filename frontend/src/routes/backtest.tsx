@@ -10,6 +10,7 @@ import { ProtectedMenuButton, ProtectedShell } from '../components/protected-she
 import { requireAuthenticatedViewer } from '../lib/protected-route'
 import {
   getAiBotDraft,
+  type BacktestTradeRecord,
   getDashboard,
   getStrategyComparison,
   runBacktest,
@@ -72,13 +73,40 @@ function formatSignedCurrency(value?: number) {
   return `${sign}${currencyFormatter.format(Math.abs(safe))}`
 }
 
-function formatPercent(value?: number, digits = 2) {
+function formatPercent(value?: number, digits = 2, options?: { signed?: boolean }) {
   const safe = value ?? 0
-  const sign = safe > 0 ? '+' : ''
+  const sign = options?.signed === false ? '' : safe > 0 ? '+' : ''
   return `${sign}${safe.toFixed(digits)}%`
 }
 
+function formatPairedPnlCell(trade: BacktestTradeRecord) {
+  if (trade.side === 'buy') {
+    return 'Open leg'
+  }
+  if (trade.paired_pnl_usd != null) {
+    return formatCurrency(trade.paired_pnl_usd)
+  }
+  return trade.paired_pnl_label ?? 'Unpaired'
+}
+
+function pairedPnlTone(trade: BacktestTradeRecord) {
+  if (trade.paired_pnl_usd == null) {
+    return 'text-zinc-500'
+  }
+  if (trade.paired_pnl_usd > 0) {
+    return 'text-emerald-300'
+  }
+  if (trade.paired_pnl_usd < 0) {
+    return 'text-rose-300'
+  }
+  return 'text-zinc-500'
+}
+
 function formatNumber(value?: number, digits = 2) {
+  return (value ?? 0).toFixed(digits)
+}
+
+function formatBtcAmount(value?: number, digits = 6) {
   return (value ?? 0).toFixed(digits)
 }
 
@@ -294,6 +322,7 @@ function BacktestPage() {
 
   const backtest = dashboard.lastBacktest
   const tradeLog = backtest?.tradeLog ?? []
+  const showPairedPnl = backtest?.strategy === 'infinity-grid'
   const aiPilotStartAt = `${startDate}T00:00:00+00:00`
   const aiPilotEndAt = `${endDate}T00:00:00+00:00`
 
@@ -616,14 +645,28 @@ function BacktestPage() {
         label: 'Date range',
         value: backtest?.periodLabel ?? `${startDate} to ${endDate}`,
       },
-      {
-        label: 'Initial capital',
-        value: formatCurrency(backtest?.startEquityUsd ?? Number(capitalUsd)),
-      },
-      {
-        label: 'Fee rate',
-        value: formatNumber(backtest?.feeRate ?? Number(feeRate), 4),
-      },
+        {
+          label: 'Initial capital',
+          value: formatCurrency(backtest?.startEquityUsd ?? Number(capitalUsd)),
+        },
+        {
+          label: 'Remaining BTC',
+          value:
+            backtest?.remainingBtc != null
+              ? `${formatBtcAmount(backtest.remainingBtc)} BTC`
+              : '--',
+        },
+        {
+          label: 'Average price',
+          value:
+            backtest?.averageEntryPriceUsd != null
+              ? formatCurrency(backtest.averageEntryPriceUsd)
+              : '--',
+        },
+        {
+          label: 'Fee rate',
+          value: formatNumber(backtest?.feeRate ?? Number(feeRate), 4),
+        },
       {
         label: 'Slippage rate',
         value: formatNumber(backtest?.slippageRate ?? Number(slippageRate), 4),
@@ -1110,13 +1153,22 @@ function BacktestPage() {
           <p class="subtle" style="margin-top: 10px;">${escapeHtml(`${formatCurrency(backtest.startEquityUsd)} to ${formatCurrency(backtest.finalEquityUsd)}`)}</p>
         </div>
         <div class="card">
+          <div class="label">Remaining BTC</div>
+          <div class="value">${escapeHtml(`${formatBtcAmount(backtest.remainingBtc)} BTC`)}</div>
+          <p class="subtle" style="margin-top: 10px;">${escapeHtml(
+            backtest.averageEntryPriceUsd != null
+              ? `Average price ${formatCurrency(backtest.averageEntryPriceUsd)}`
+              : 'No BTC inventory remained at the end of the replay.',
+          )}</p>
+        </div>
+        <div class="card">
           <div class="label">Max Drawdown</div>
-          <div class="value negative">${escapeHtml(formatPercent(backtest.maxDrawdownPct))}</div>
+          <div class="value negative">${escapeHtml(formatPercent(backtest.maxDrawdownPct, 2, { signed: false }))}</div>
           <p class="subtle" style="margin-top: 10px;">Peak-to-trough equity contraction.</p>
         </div>
         <div class="card">
           <div class="label">Win Rate</div>
-          <div class="value">${escapeHtml(formatPercent(backtest.winRatePct, 1))}</div>
+          <div class="value">${escapeHtml(formatPercent(backtest.winRatePct, 1, { signed: false }))}</div>
           <p class="subtle" style="margin-top: 10px;">Closed winners over all closed trades.</p>
         </div>
         <div class="card">
@@ -1162,6 +1214,18 @@ function BacktestPage() {
                 <strong>${escapeHtml(formatCurrency(backtest.finalEquityUsd))}</strong>
               </div>
               <div class="assumption-row">
+                <span class="muted">Remaining BTC</span>
+                <strong>${escapeHtml(`${formatBtcAmount(backtest.remainingBtc)} BTC`)}</strong>
+              </div>
+              <div class="assumption-row">
+                <span class="muted">Average price</span>
+                <strong>${escapeHtml(
+                  backtest.averageEntryPriceUsd != null
+                    ? formatCurrency(backtest.averageEntryPriceUsd)
+                    : 'Not available',
+                )}</strong>
+              </div>
+              <div class="assumption-row">
                 <span class="muted">Trade count</span>
                 <strong>${escapeHtml(String(backtest.trades))}</strong>
               </div>
@@ -1174,7 +1238,11 @@ function BacktestPage() {
         <div style="display: flex; justify-content: space-between; gap: 16px; align-items: flex-start;">
           <div>
             <h2 class="section-title" style="margin-bottom: 8px;">Filled Executions</h2>
-            <p class="subtle">Every filled execution returned in the latest backtest ledger.</p>
+            <p class="subtle">${escapeHtml(
+              showPairedPnl
+                ? 'FIFO PnL reflects inventory accounting. Grid PnL reflects completed buy-to-sell rung pairs.'
+                : 'Every filled execution returned in the latest backtest ledger.',
+            )}</p>
           </div>
           <span class="eyebrow">${escapeHtml(`${tradeLog.length} rows`)}</span>
         </div>
@@ -1188,7 +1256,8 @@ function BacktestPage() {
                   <th>Executed</th>
                   <th>Amount</th>
                   <th>Notional</th>
-                  <th>PnL</th>
+                  <th>${escapeHtml(showPairedPnl ? 'FIFO PnL' : 'PnL')}</th>
+                  ${showPairedPnl ? '<th>Grid PnL</th>' : ''}
                   <th>Reason</th>
                 </tr>
               </thead>
@@ -1201,7 +1270,8 @@ function BacktestPage() {
                     <td data-label="Executed">${escapeHtml(formatCurrency(trade.execution_price))}</td>
                     <td data-label="Amount">${escapeHtml(formatNumber(trade.amount, 6))}</td>
                     <td data-label="Notional">${escapeHtml(formatCurrency(trade.notional_usd))}</td>
-                    <td data-label="PnL">${escapeHtml(trade.realized_pnl_usd == null ? 'Open leg' : formatCurrency(trade.realized_pnl_usd))}</td>
+                    <td data-label="${escapeHtml(showPairedPnl ? 'FIFO PnL' : 'PnL')}">${escapeHtml(trade.realized_pnl_usd == null ? 'Open leg' : formatCurrency(trade.realized_pnl_usd))}</td>
+                    ${showPairedPnl ? `<td data-label="Grid PnL">${escapeHtml(formatPairedPnlCell(trade))}</td>` : ''}
                     <td data-label="Reason">${escapeHtml(trade.reason)}</td>
                   </tr>
                 `).join('')}
@@ -1214,7 +1284,7 @@ function BacktestPage() {
 </html>`
 
     const filename = [
-      'oscar-backtest-report',
+      'backtest-report',
       slugifyFilePart(backtest.strategy),
       slugifyFilePart(backtest.completedAt.slice(0, 10)),
     ]
@@ -1311,7 +1381,7 @@ function BacktestPage() {
             />
             <MetricCard
               label="Max Drawdown"
-              value={formatPercent(backtest?.maxDrawdownPct)}
+              value={formatPercent(backtest?.maxDrawdownPct, 2, { signed: false })}
               accent="negative"
               detail="Peak-to-trough equity contraction."
               icon="solar:graph-down-linear"
@@ -1959,7 +2029,7 @@ function BacktestPage() {
                 />
                 <MetricCard
                   label="Win Rate"
-                  value={formatPercent(backtest.winRatePct, 1)}
+                  value={formatPercent(backtest.winRatePct, 1, { signed: false })}
                   detail="Closed winners over all closed trades."
                   icon="solar:medal-ribbon-star-linear"
                 />
@@ -1969,6 +2039,16 @@ function BacktestPage() {
                   accent={gainLossUsd >= 0 ? 'positive' : 'negative'}
                   detail={`${formatCurrency(backtest.startEquityUsd)} to ${formatCurrency(backtest.finalEquityUsd)} (${formatPercent(backtest.roiPct)})`}
                   icon="solar:chart-2-linear"
+                />
+                <MetricCard
+                  label="Remaining BTC"
+                  value={`${formatBtcAmount(backtest.remainingBtc)} BTC`}
+                  detail={
+                    backtest.averageEntryPriceUsd != null
+                      ? `Average price ${formatCurrency(backtest.averageEntryPriceUsd)}`
+                      : 'No BTC inventory remained after the replay.'
+                  }
+                  icon="solar:bitcoin-circle-linear"
                 />
                 <MetricCard
                   label="Completed"
@@ -2066,7 +2146,8 @@ function BacktestPage() {
                   <th className="px-4 py-2">Executed</th>
                   <th className="px-4 py-2">Amount</th>
                   <th className="px-4 py-2">Notional</th>
-                  <th className="px-4 py-2">PnL</th>
+                  <th className="px-4 py-2">{showPairedPnl ? 'FIFO PnL' : 'PnL'}</th>
+                  {showPairedPnl ? <th className="px-4 py-2">Grid PnL</th> : null}
                   <th className="px-4 py-2">Reason</th>
                 </tr>
               </thead>
@@ -2102,6 +2183,9 @@ function BacktestPage() {
                     >
                       {trade.realized_pnl_usd == null ? 'Open leg' : formatCurrency(trade.realized_pnl_usd)}
                     </td>
+                    {showPairedPnl ? (
+                      <td className={cx('px-4 py-3', pairedPnlTone(trade))}>{formatPairedPnlCell(trade)}</td>
+                    ) : null}
                     <td className="rounded-r-2xl px-4 py-3 text-zinc-400">{trade.reason}</td>
                   </tr>
                 ))}
