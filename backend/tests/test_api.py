@@ -317,6 +317,9 @@ def test_grid_backtest_endpoint_accepts_custom_parameters(monkeypatch, tmp_path)
     assert summary["feeRate"] == 0.0
     assert summary["slippageRate"] == 0.0
     assert summary["trades"] >= 2
+    assert summary["remainingBtc"] >= 0
+    if summary["remainingBtc"] > 0:
+        assert summary["averageEntryPriceUsd"] > 0
 
 
 def test_rebalance_backtest_endpoint_accepts_custom_parameters(monkeypatch, tmp_path) -> None:
@@ -485,6 +488,67 @@ def test_draft_bot_setup_returns_managed_parameters(monkeypatch, tmp_path) -> No
     assert payload["gridConfig"]["upper_price"] > payload["marketSnapshot"]["price"]
     assert payload["gridConfig"]["grid_count"] >= 4
     assert payload["configSummary"]
+
+
+def test_draft_bot_setup_historical_window_anchors_to_window_open(monkeypatch, tmp_path) -> None:
+    history_dir = tmp_path / "history"
+    write_history_archive(
+        history_dir,
+        "BTCUSDT-15m-2024-03.zip",
+        [
+            [
+                "1709251200000",
+                "120.0",
+                "121.0",
+                "118.0",
+                "119.0",
+                "100.0",
+                "1709252099999",
+                "10000.0",
+                "100",
+                "50.0",
+                "5000.0",
+                "0",
+            ],
+            [
+                "1709252100000",
+                "119.0",
+                "120.0",
+                "114.0",
+                "115.0",
+                "100.0",
+                "1709252999999",
+                "10000.0",
+                "100",
+                "50.0",
+                "5000.0",
+                "0",
+            ],
+        ],
+    )
+    client = build_client(
+        monkeypatch,
+        tmp_path,
+        historical_loader=BinanceHistoricalKlineLoader(data_dir=history_dir),
+    )
+
+    response = client.post(
+        "/api/bots/draft",
+        json={
+            "strategy": "grid",
+            "budget_usd": 250,
+            "user_id": "user-123",
+            "user_name": "Test Trader",
+            "start_at": "2024-03-01T00:00:00+00:00",
+            "end_at": "2024-03-01T00:30:00+00:00",
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["marketSnapshot"]["price"] == 120.0
+    assert payload["gridConfig"]["lower_price"] < payload["marketSnapshot"]["price"]
+    assert payload["gridConfig"]["upper_price"] > payload["marketSnapshot"]["price"]
 
 
 def test_recommendation_cache_status_endpoint(monkeypatch, tmp_path) -> None:

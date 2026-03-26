@@ -157,6 +157,8 @@ export type BacktestSummary = {
   startedAt?: string
   startEquityUsd?: number
   finalEquityUsd?: number
+  remainingBtc?: number
+  averageEntryPriceUsd?: number
   feeRate?: number
   slippageRate?: number
   initialBtcRatioPct?: number
@@ -183,6 +185,8 @@ export type BacktestTradeRecord = {
   notional_usd: number
   fee_usd: number
   realized_pnl_usd?: number | null
+  paired_pnl_usd?: number | null
+  paired_pnl_label?: string | null
   reason: string
 }
 

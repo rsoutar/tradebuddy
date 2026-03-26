@@ -39,7 +39,7 @@ from trading_bot.services.recommendation_cache import (
     RecommendationCache,
     RecommendationCacheStore,
 )
-from trading_bot.services.support_resistance import SupportResistanceDetector
+from trading_bot.services.support_resistance import DEFAULT_LOOKBACK_DAYS, SupportResistanceDetector
 from trading_bot.settings import AppSettings, load_settings
 from trading_bot.strategies.grid import GridStrategy
 from trading_bot.strategies.infinity_grid import InfinityGridStrategy
@@ -359,6 +359,8 @@ class TradingBotApp:
     def _historical_snapshot_from_candles(
         self,
         candles: list[HistoricalCandle],
+        *,
+        price_override: Optional[float] = None,
     ) -> MarketSnapshot:
         first_open = candles[0].open
         last_close = candles[-1].close
@@ -374,7 +376,7 @@ class TradingBotApp:
             trend = "bearish"
         return MarketSnapshot(
             symbol=self.settings.runtime.symbol,
-            price=round(last_close, 2),
+            price=round(price_override if price_override is not None else last_close, 2),
             change_24h_pct=round(change_pct, 2),
             volume_24h=round(quote_volume, 2),
             volatility_24h_pct=round(range_pct, 2),
@@ -400,14 +402,27 @@ class TradingBotApp:
                 logging.getLogger(__name__).exception("[analysis_context] S/R detection failed")
             return snapshot, sr, False
 
-        candles = self.historical_loader.load_candles(start=normalized_start, end=normalized_end)
-        if not candles:
+        replay_candles = self.historical_loader.load_candles(
+            start=normalized_start,
+            end=normalized_end,
+        )
+        if not replay_candles:
             raise ValueError("No historical candles available for the requested analysis window.")
 
-        snapshot = self._historical_snapshot_from_candles(candles)
+        anchor_price = replay_candles[0].open
+        lookback_start = normalized_start - timedelta(days=DEFAULT_LOOKBACK_DAYS)
+        lookback_candles = self.historical_loader.load_candles(
+            start=lookback_start,
+            end=normalized_start,
+        )
+        analysis_candles = lookback_candles or replay_candles
+        snapshot = self._historical_snapshot_from_candles(
+            analysis_candles,
+            price_override=anchor_price,
+        )
         sr = None
         try:
-            sr = self.sr_detector.detect_from_candles(candles, snapshot.price)
+            sr = self.sr_detector.detect_from_candles(analysis_candles, snapshot.price)
         except Exception:
             import logging
 

@@ -196,10 +196,10 @@ def test_compare_strategies_uses_selected_historical_window(monkeypatch, tmp_pat
         end_at=datetime(2024, 2, 1, 0, 30, tzinfo=timezone.utc),
     )
 
-    assert january["market"]["price"] == 111.0
-    assert february["market"]["price"] == 90.0
+    assert january["market"]["price"] == 100.0
+    assert february["market"]["price"] == 111.0
     assert january["recommendation"] == StrategyType.INFINITY_GRID.value
-    assert february["recommendation"] == StrategyType.GRID.value
+    assert february["recommendation"] == StrategyType.INFINITY_GRID.value
 
 
 def test_managed_bot_draft_uses_selected_historical_window(monkeypatch, tmp_path) -> None:
@@ -249,5 +249,5 @@ def test_managed_bot_draft_uses_selected_historical_window(monkeypatch, tmp_path
         end_at=datetime(2024, 3, 1, 0, 30, tzinfo=timezone.utc),
     )
 
-    assert draft["marketSnapshot"]["price"] == 115.0
+    assert draft["marketSnapshot"]["price"] == 120.0
     assert draft["marketSnapshot"]["trend"] == "bearish"
