@@ -486,6 +486,7 @@ export function BacktestEquityChart({
             />
             {baselineEquity != null ? (
               <ReferenceLine
+                key="market-baseline"
                 stroke={isLightTheme ? 'rgba(168, 162, 158, 0.65)' : 'rgba(113, 113, 122, 0.55)'}
                 strokeDasharray="4 4"
                 y={baselineEquity}
@@ -493,6 +494,7 @@ export function BacktestEquityChart({
               />
             ) : null}
             <Line
+              key="market-price-line"
               dataKey="price"
               dot={false}
               filter={`url(#${priceGlowId})`}
@@ -502,6 +504,7 @@ export function BacktestEquityChart({
               type="monotone"
             />
             <Line
+              key="market-equity-line"
               dataKey="equity"
               dot={false}
               isAnimationActive={false}
@@ -512,6 +515,7 @@ export function BacktestEquityChart({
               yAxisId="equity"
             />
             <Line
+              key="market-buy-markers"
               activeDot={false}
               connectNulls={false}
               dataKey="buyMarkerPrice"
@@ -522,6 +526,7 @@ export function BacktestEquityChart({
               type="linear"
             />
             <Line
+              key="market-sell-markers"
               activeDot={false}
               connectNulls={false}
               dataKey="sellMarkerPrice"
@@ -584,6 +589,7 @@ export function BacktestEquityChart({
             width={80}
           />
           <ReferenceLine
+            key="equity-baseline"
             stroke={isLightTheme ? 'rgba(168, 162, 158, 0.65)' : 'rgba(113, 113, 122, 0.55)'}
             strokeDasharray="4 4"
             y={comparisonBaseline}
@@ -596,6 +602,7 @@ export function BacktestEquityChart({
             }}
           />
           <Line
+            key="equity-positive-line"
             dataKey="positiveEquity"
             type="linear"
             stroke={`url(#${positiveLineId})`}
@@ -606,6 +613,7 @@ export function BacktestEquityChart({
             strokeWidth={3}
           />
           <Line
+            key="equity-negative-line"
             dataKey="negativeEquity"
             type="linear"
             stroke="#dc2626"

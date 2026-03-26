@@ -1,22 +1,10 @@
 import { Icon } from '@iconify/react'
 import { lazy, Suspense, useEffect, useMemo } from 'react'
+import { useTranslation } from 'react-i18next'
+import { createCurrencyFormatter, createDateFormatter, formatRelativeTime } from '../lib/locale'
 import type { ActiveStrategy, BotRun } from '../lib/session'
 import { useTheme } from '../lib/theme'
 import type { BacktestEquityPoint } from './backtest-equity-chart'
-
-const currencyFormatter = new Intl.NumberFormat('en-US', {
-  style: 'currency',
-  currency: 'USD',
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-})
-
-const dateTimeFormatter = new Intl.DateTimeFormat('en-US', {
-  month: 'short',
-  day: 'numeric',
-  hour: 'numeric',
-  minute: '2-digit',
-})
 
 const BacktestEquityChart = lazy(async () => {
   const module = await import('./backtest-equity-chart')
@@ -29,17 +17,21 @@ function cx(...classes: Array<string | false | null | undefined>) {
   return classes.filter(Boolean).join(' ')
 }
 
-function formatCurrency(value: number) {
+function formatCurrency(value: number, currencyFormatter: Intl.NumberFormat) {
   return currencyFormatter.format(value)
 }
 
-function formatSignedCurrency(value: number) {
+function formatSignedCurrency(value: number, currencyFormatter: Intl.NumberFormat) {
   const sign = value > 0 ? '+' : value < 0 ? '-' : ''
   return `${sign}${currencyFormatter.format(Math.abs(value))}`
 }
 
-function formatDateTime(value?: string) {
-  if (!value) return 'No timestamp yet'
+function formatDateTime(
+  value: string | undefined,
+  dateTimeFormatter: Intl.DateTimeFormat,
+  emptyLabel: string,
+) {
+  if (!value) return emptyLabel
   return dateTimeFormatter.format(new Date(value))
 }
 
@@ -48,22 +40,16 @@ function formatPercent(value: number) {
   return `${sign}${value.toFixed(2)}%`
 }
 
-function formatTimeAgo(timestamp?: string) {
-  if (!timestamp) return 'Never'
-
-  const date = new Date(timestamp)
-  const now = new Date()
-  const diffMs = now.getTime() - date.getTime()
-  const diffMins = Math.floor(diffMs / 60000)
-  const diffHours = Math.floor(diffMs / 3600000)
-  const diffDays = Math.floor(diffMs / 86400000)
-
-  if (diffMins < 1) return 'Just now'
-  if (diffMins < 60) return `${diffMins} min${diffMins > 1 ? 's' : ''} ago`
-  if (diffHours < 24) return `${diffHours} hour${diffHours > 1 ? 's' : ''} ago`
-  if (diffDays < 7) return `${diffDays} day${diffDays > 1 ? 's' : ''} ago`
-
-  return formatDateTime(timestamp)
+function formatTimeAgo(
+  timestamp: string | undefined,
+  language: string | undefined,
+  emptyLabel: string,
+  absoluteFormat: Intl.DateTimeFormatOptions,
+) {
+  if (!timestamp) return emptyLabel
+  return formatRelativeTime(timestamp, language, {
+    absoluteFormat,
+  })
 }
 
 function buildEstimatedNavSeries(bot: ControllableBot): BacktestEquityPoint[] {
@@ -105,9 +91,9 @@ function buildEstimatedNavSeries(bot: ControllableBot): BacktestEquityPoint[] {
   return points
 }
 
-function getCrashReason(bot?: ControllableBot) {
+function getCrashReason(bot: ControllableBot | undefined, fallback: string) {
   if (!bot || bot.status !== 'crashed') return undefined
-  return bot.lastError?.trim() || 'No crash reason was recorded for this run.'
+  return bot.lastError?.trim() || fallback
 }
 
 export function BotControlModal({
@@ -125,11 +111,39 @@ export function BotControlModal({
   onClose: () => void
   onStop: () => void
 }) {
+  const { t, i18n } = useTranslation()
   const { effectiveTheme } = useTheme()
   const isLightTheme = effectiveTheme === 'light'
   const navData = useMemo(() => (bot ? buildEstimatedNavSeries(bot) : []), [bot])
   const estimatedCurrentNav = navData[navData.length - 1]?.equity ?? 0
-  const crashReason = getCrashReason(bot)
+  const crashReason = getCrashReason(bot, t('botControl.metrics.noCrashReason'))
+  const language = i18n.resolvedLanguage
+  const currencyFormatter = useMemo(() => createCurrencyFormatter(language), [language])
+  const dateTimeFormatter = useMemo(
+    () =>
+      createDateFormatter(language, {
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      }),
+    [language],
+  )
+  const navDataWithTranslatedLabels = useMemo(
+    () =>
+      navData.map((point) => ({
+        ...point,
+        label:
+          point.label === 'Start'
+            ? t('botControl.chart.start')
+            : point.label === 'Last trade'
+              ? t('botControl.chart.lastTrade')
+              : point.label === 'Stopping'
+                ? t('botControl.chart.stopping')
+                : t('botControl.chart.now'),
+      })),
+    [navData, t],
+  )
 
   useEffect(() => {
     if (!bot) return undefined
@@ -149,7 +163,7 @@ export function BotControlModal({
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/65 px-4 backdrop-blur-sm">
       <button
-        aria-label="Close bot controls"
+        aria-label={t('botControl.actions.closeControls')}
         className="absolute inset-0"
         type="button"
         onClick={() => {
@@ -163,19 +177,17 @@ export function BotControlModal({
             <div className="flex items-start justify-between gap-4">
               <div>
                 <p className="text-xs font-medium uppercase tracking-[0.3em] text-emerald-400/80">
-                  Live NAV
+                  {t('botControl.header.eyebrow')}
                 </p>
                 <h2 className="mt-2 text-3xl font-medium tracking-tight text-zinc-100">
                   {bot.name}
                 </h2>
                 <p className="mt-3 max-w-2xl text-sm leading-6 text-zinc-400">
-                  This view reuses the backtesting chart so the bot control flow stays visually
-                  consistent. The curve below is based on executed trades only, so a fresh bot
-                  stays flat until the first order actually fills.
+                  {t('botControl.header.description')}
                 </p>
               </div>
               <button
-                aria-label="Close bot controls"
+                aria-label={t('botControl.actions.closeControls')}
                 className="rounded-full border border-zinc-800 bg-zinc-900/70 p-2 text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-100"
                 type="button"
                 onClick={onClose}
@@ -187,30 +199,30 @@ export function BotControlModal({
             <div className="mt-6 rounded-3xl border border-zinc-800/80 bg-zinc-950/80 p-5">
               <div className="flex flex-col gap-4 border-b border-zinc-800/80 pb-5 sm:flex-row sm:items-end sm:justify-between">
                 <div>
-                  <p className="text-xs uppercase tracking-[0.22em] text-zinc-500">Live NAV</p>
+                  <p className="text-xs uppercase tracking-[0.22em] text-zinc-500">{t('botControl.metrics.liveNav')}</p>
                   <p className="mt-2 text-4xl font-semibold tracking-tight text-zinc-100">
-                    {formatCurrency(estimatedCurrentNav)}
+                    {formatCurrency(estimatedCurrentNav, currencyFormatter)}
                   </p>
                 </div>
                 <div className="grid gap-3 text-sm text-zinc-400 sm:grid-cols-2">
                   <div>
-                    <p className="text-xs uppercase tracking-[0.18em] text-zinc-500">Budget</p>
-                    <p className="mt-2 font-medium text-zinc-100">{formatCurrency(bot.budgetUsd)}</p>
+                    <p className="text-xs uppercase tracking-[0.18em] text-zinc-500">{t('botControl.metrics.budget')}</p>
+                    <p className="mt-2 font-medium text-zinc-100">{formatCurrency(bot.budgetUsd, currencyFormatter)}</p>
                   </div>
                   <div>
-                    <p className="text-xs uppercase tracking-[0.18em] text-zinc-500">Unrealized</p>
+                    <p className="text-xs uppercase tracking-[0.18em] text-zinc-500">{t('botControl.metrics.unrealized')}</p>
                     <p
                       className={cx(
                         'mt-2 font-medium',
                         bot.unrealizedPnlUsd >= 0 ? 'text-emerald-300' : 'text-rose-300',
                       )}
                     >
-                      {formatSignedCurrency(bot.unrealizedPnlUsd)} ({formatPercent(bot.unrealizedPnlPct)})
+                      {formatSignedCurrency(bot.unrealizedPnlUsd, currencyFormatter)} ({formatPercent(bot.unrealizedPnlPct)})
                     </p>
                   </div>
                   <div>
-                    <p className="text-xs uppercase tracking-[0.18em] text-zinc-500">Started</p>
-                    <p className="mt-2 font-medium text-zinc-100">{formatDateTime(bot.startedAt)}</p>
+                    <p className="text-xs uppercase tracking-[0.18em] text-zinc-500">{t('botControl.metrics.started')}</p>
+                    <p className="mt-2 font-medium text-zinc-100">{formatDateTime(bot.startedAt, dateTimeFormatter, t('common.noTimestampYet'))}</p>
                   </div>
                 </div>
               </div>
@@ -219,11 +231,11 @@ export function BotControlModal({
                 <Suspense
                   fallback={
                     <div className="flex h-72 items-center justify-center text-sm text-zinc-500">
-                      Loading NAV chart...
+                      {t('botControl.chart.loading')}
                     </div>
                   }
                 >
-                  <BacktestEquityChart className="h-72" data={navData} isLightTheme={isLightTheme} />
+                  <BacktestEquityChart className="h-72" data={navDataWithTranslatedLabels} isLightTheme={isLightTheme} />
                 </Suspense>
               </div>
             </div>
@@ -231,60 +243,66 @@ export function BotControlModal({
 
           <div className="p-6">
             <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5">
-              <p className="text-xs uppercase tracking-[0.22em] text-zinc-500">Control Panel</p>
+              <p className="text-xs uppercase tracking-[0.22em] text-zinc-500">{t('botControl.panel.eyebrow')}</p>
               <h3 className="mt-2 text-2xl font-medium tracking-tight text-zinc-100">
                 {bot.desiredStatus === 'stopped' && bot.status === 'paper-running'
-                  ? 'Stop requested'
+                  ? t('botControl.panel.stopRequestedTitle')
                   : bot.status === 'paper-running'
-                    ? 'Manage running bot'
-                    : 'Bot is no longer running'}
+                    ? t('botControl.panel.manageTitle')
+                    : t('botControl.panel.stoppedTitle')}
               </h3>
               <p className="mt-3 text-sm leading-6 text-zinc-400">
-                Review the bot&apos;s latest trading footprint and stop it from the same modal when
-                you need to intervene quickly.
+                {t('botControl.panel.description')}
               </p>
               {!bot.tradeCount ? (
                 <div className="mt-5 rounded-xl border border-zinc-800/80 bg-zinc-950/70 px-4 py-3 text-sm text-zinc-400">
-                  No executed trades yet. Position value and PnL will appear after the first fill.
+                  {t('botControl.panel.noTrades')}
                 </div>
               ) : null}
 
               <div className="mt-5 grid gap-3">
                 <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/70 px-4 py-3">
-                  <p className="text-xs uppercase tracking-[0.18em] text-zinc-500">Current equity</p>
+                  <p className="text-xs uppercase tracking-[0.18em] text-zinc-500">{t('botControl.metrics.currentEquity')}</p>
                   <p className="mt-2 text-sm font-medium text-zinc-100">
-                    {formatCurrency(bot.currentEquityUsd)}
+                    {formatCurrency(bot.currentEquityUsd, currencyFormatter)}
                   </p>
                 </div>
                 <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/70 px-4 py-3">
-                  <p className="text-xs uppercase tracking-[0.18em] text-zinc-500">Status</p>
+                  <p className="text-xs uppercase tracking-[0.18em] text-zinc-500">{t('botControl.metrics.status')}</p>
                   <p className="mt-2 text-sm font-medium text-zinc-100">
                     {bot.status === 'paper-running'
                       ? bot.desiredStatus === 'stopped'
-                        ? 'Stopping after worker acknowledgement'
-                        : 'Running'
+                        ? t('botControl.status.stopping')
+                        : t('botControl.status.running')
                       : bot.status === 'crashed'
-                        ? 'Crashed'
-                        : 'Stopped'}
+                        ? t('botControl.status.crashed')
+                        : t('botControl.status.stopped')}
                   </p>
                 </div>
                 <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/70 px-4 py-3">
-                  <p className="text-xs uppercase tracking-[0.18em] text-zinc-500">Executed trades</p>
+                  <p className="text-xs uppercase tracking-[0.18em] text-zinc-500">{t('botControl.metrics.executedTrades')}</p>
                   <p className="mt-2 text-sm font-medium text-zinc-100">{bot.tradeCount}</p>
                 </div>
                 <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/70 px-4 py-3">
-                  <p className="text-xs uppercase tracking-[0.18em] text-zinc-500">Last heartbeat</p>
-                  <p className="mt-2 text-sm font-medium text-zinc-100">{formatDateTime(bot.updatedAt)}</p>
+                  <p className="text-xs uppercase tracking-[0.18em] text-zinc-500">{t('botControl.metrics.lastHeartbeat')}</p>
+                  <p className="mt-2 text-sm font-medium text-zinc-100">{formatDateTime(bot.updatedAt, dateTimeFormatter, t('common.noTimestampYet'))}</p>
                 </div>
                 <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/70 px-4 py-3">
-                  <p className="text-xs uppercase tracking-[0.18em] text-zinc-500">Last trade</p>
-                  <p className="mt-2 text-sm font-medium text-zinc-100">{formatTimeAgo(bot.lastTradeAt)}</p>
+                  <p className="text-xs uppercase tracking-[0.18em] text-zinc-500">{t('botControl.metrics.lastTrade')}</p>
+                  <p className="mt-2 text-sm font-medium text-zinc-100">
+                    {formatTimeAgo(
+                      bot.lastTradeAt,
+                      language,
+                      t('common.never'),
+                      { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' },
+                    )}
+                  </p>
                 </div>
               </div>
 
               {crashReason ? (
                 <div className="mt-5 rounded-xl border border-rose-500/25 bg-rose-500/10 px-4 py-3">
-                  <p className="text-xs uppercase tracking-[0.18em] text-rose-200/80">Crash reason</p>
+                  <p className="text-xs uppercase tracking-[0.18em] text-rose-200/80">{t('botControl.metrics.crashReason')}</p>
                   <p className="mt-2 break-words text-sm leading-6 text-rose-100">{crashReason}</p>
                 </div>
               ) : null}
@@ -308,7 +326,7 @@ export function BotControlModal({
                   type="button"
                   onClick={onClose}
                 >
-                  Close
+                  {t('common.actions.close')}
                 </button>
                 <button
                   className="rounded-xl bg-rose-400 px-4 py-2 text-sm font-medium text-zinc-950 transition hover:bg-rose-300 disabled:cursor-not-allowed disabled:bg-rose-400/60"
@@ -317,10 +335,10 @@ export function BotControlModal({
                   onClick={onStop}
                 >
                   {isStopping
-                    ? 'Sending stop...'
+                    ? t('botControl.actions.sendingStop')
                     : bot.desiredStatus === 'stopped'
-                      ? 'Stop requested'
-                      : 'Stop bot'}
+                      ? t('botControl.actions.stopRequested')
+                      : t('botControl.actions.stopBot')}
                 </button>
               </div>
             </div>

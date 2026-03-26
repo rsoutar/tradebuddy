@@ -1,4 +1,34 @@
 {
+  "common": {
+    "noTimestampYet": "No timestamp yet",
+    "never": "Never",
+    "actions": {
+      "close": "Close",
+      "previous": "Previous",
+      "next": "Next"
+    }
+  },
+  "shell": {
+    "sections": {
+      "platform": "Platform",
+      "system": "System"
+    },
+    "actions": {
+      "closeNavigation": "Close navigation",
+      "closeProfileMenu": "Close profile menu",
+      "loggingOut": "Logging out...",
+      "logOut": "Log out"
+    },
+    "nav": {
+      "dashboard": "Dashboard",
+      "bots": "Active Bots",
+      "backtest": "Backtesting",
+      "history": "Trade History",
+      "ai": "AI Research",
+      "logs": "System Logs",
+      "settings": "Settings"
+    }
+  },
   "settings": {
     "title": "Settings",
     "description": "Manage your preferences, notifications, and regional settings",
@@ -6,7 +36,7 @@
   },
   "appearance": {
     "title": "Appearance",
-    "description": "Choose how Nexus looks to you",
+    "description": "Choose how GridMind AI looks to you",
     "system": "System",
     "light": "Light",
     "dark": "Dark",
@@ -36,11 +66,279 @@
     "timezone": "Timezone"
   },
   "version": {
-    "title": "Nexus Trading Bot",
+    "title": "GridMind AI Trading Bot",
     "autoSave": "Settings are automatically saved to your browser"
   },
   "languages": {
     "en": "English",
     "th": "ไทย"
+  },
+  "bots": {
+    "header": {
+      "eyebrow": "Strategies",
+      "title": "Active Bots"
+    },
+    "feedback": {
+      "stopRequested": "{{name}} received a stop request. The card will move to Previous Bots as soon as the worker exits cleanly.",
+      "stopError": "Unable to stop this bot right now."
+    },
+    "overview": {
+      "eyebrow": "Current Status",
+      "activeHeading_one": "{{count}} active bot running now.",
+      "activeHeading_other": "{{count}} active bots running now.",
+      "emptyHeading": "No bot is active right now.",
+      "description": "Click any running bot to inspect its NAV view, keep the chart treatment aligned with backtesting, and stop the worker without leaving this page.",
+      "startButton": "Start a bot from the dashboard"
+    },
+    "summary": {
+      "eyebrow": "Run Summary",
+      "activeBots": "Active bots",
+      "previousBots": "Previous bots",
+      "totalRuns": "Total bot runs",
+      "lastStarted": "Last started"
+    },
+    "sections": {
+      "active": {
+        "eyebrow": "Active Bots",
+        "title": "Currently running",
+        "emptyTitle": "No active bot",
+        "emptyDescription": "Launch a new bot from the dashboard and it will appear here as the current active run."
+      },
+      "previous": {
+        "eyebrow": "Previous Bots",
+        "title": "Earlier active runs",
+        "emptyDescription": "Previous bots will appear here after a newer bot takes over."
+      }
+    },
+    "card": {
+      "strategy": {
+        "sideways": "Sideways",
+        "steady": "Steady",
+        "trend": "Trend"
+      },
+      "status": {
+        "stopPending": "Stop pending",
+        "activeNow": "Active now",
+        "crashed": "Crashed",
+        "stopped": "Stopped"
+      },
+      "labels": {
+        "pair": "Pair",
+        "trades": "Trades",
+        "budget": "Budget",
+        "currentEquity": "Current equity",
+        "unrealizedPnl": "Unrealized PnL",
+        "started": "Started",
+        "requestedStop": "Requested stop",
+        "lastTrade": "Last trade",
+        "stopped": "Stopped",
+        "crashReason": "Crash reason"
+      },
+      "messages": {
+        "stopMonitor": "Stop has been requested. Open controls to monitor it.",
+        "openNav": "Open NAV chart and controls.",
+        "openDetails": "Open run details and latest crash information."
+      },
+      "actions": {
+        "inspect": "Inspect",
+        "details": "Details"
+      },
+      "noCrashReason": "No crash reason was recorded for this run."
+    }
+  },
+  "history": {
+    "header": {
+      "eyebrow": "Trade History",
+      "title": "Paper trade ledger"
+    },
+    "overview": {
+      "eyebrow": "Ledger Overview",
+      "title": "Audit every pending and filled paper order before trusting the behavior.",
+      "description": "This table is read directly from `paper_trades` in SQLite, so you can inspect the ladder, side distribution, size progression, fill status, and the exact rationale attached to each generated trade row."
+    },
+    "latest": {
+      "eyebrow": "Latest Activity",
+      "empty": "No trades yet",
+      "activeBots": "Active bots with trades",
+      "paperRuns": "Paper runs launched",
+      "pendingTrades": "Pending trade rows"
+    },
+    "cards": {
+      "totalTrades": "Total Trades",
+      "totalTradesDetail": "Every paper trade row stored for the signed-in account.",
+      "totalNotional": "Total Notional",
+      "totalNotionalDetail": "Combined USD notional across the current paper-trade ledger.",
+      "split": "Buy / Sell Split",
+      "splitDetail": "Quick balance check for the generated ladder structure.",
+      "filtered": "Filtered Rows",
+      "filteredDetail": "Rows visible after applying the active audit filters."
+    },
+    "filters": {
+      "eyebrow": "Filters",
+      "title": "Audit the ledger by bot, status, side, or rationale",
+      "search": "Search",
+      "searchPlaceholder": "Bot name, rationale, symbol...",
+      "strategy": "Strategy",
+      "allStrategies": "All strategies",
+      "side": "Side",
+      "allSides": "All sides",
+      "status": "Status",
+      "allStatuses": "All statuses",
+      "bot": "Bot",
+      "allBots": "All bots"
+    },
+    "pagination": {
+      "showing": "Showing {{start}}-{{end}} of {{count}} filtered trades",
+      "page": "Page {{page}} of {{total}}"
+    },
+    "table": {
+      "time": "Time",
+      "botConfig": "Bot / Config",
+      "side": "Side",
+      "order": "Order",
+      "price": "Price",
+      "amount": "Amount",
+      "notional": "Notional",
+      "rationale": "Rationale",
+      "status": "Status",
+      "stopLossEnabled": "Stop loss {{value}}%",
+      "stopLossOff": "Stop loss off",
+      "levels": "levels"
+    },
+    "status": {
+      "pending": "Pending",
+      "filled": "Filled",
+      "defaultPrefix": "Status"
+    },
+    "side": {
+      "buy": "Buy",
+      "sell": "Sell"
+    },
+    "empty": {
+      "title": "No trades match the current filters",
+      "description": "Clear the filters or start another paper bot from the dashboard to generate more paper-trade rows."
+    }
+  },
+  "logs": {
+    "header": {
+      "eyebrow": "System Logs",
+      "title": "Recent system activity"
+    },
+    "tones": {
+      "success": "Success",
+      "warning": "Warning",
+      "info": "Info"
+    },
+    "stats": {
+      "visible": "Visible Logs",
+      "visibleDetail": "Events currently matching your search and severity filters.",
+      "warnings": "Warnings",
+      "warningsDetail": "Items that may need review or follow-up.",
+      "healthy": "Healthy Events",
+      "healthyDetail": "Informational and positive system activity entries."
+    },
+    "stream": {
+      "eyebrow": "Event Stream",
+      "title": "System event log",
+      "description": "Activity from recent bot runs, backtests, and account events appears here."
+    },
+    "filters": {
+      "searchAria": "Search system logs",
+      "searchPlaceholder": "Search logs...",
+      "severityAria": "Filter logs by severity",
+      "allSeverities": "All severities"
+    },
+    "empty": {
+      "title": "No logs match the current filters",
+      "description": "Try a different search term or switch the severity filter back to all."
+    }
+  },
+  "ai": {
+    "header": {
+      "eyebrow": "Research",
+      "title": "AI analyst desk"
+    },
+    "actions": {
+      "hideHistory": "Hide history",
+      "showHistory": "Show history",
+      "newChat": "New chat"
+    },
+    "sidebar": {
+      "history": "History",
+      "emptyTitle": "No conversations yet.",
+      "emptyDescription": "Start a new chat to begin."
+    },
+    "input": {
+      "placeholder": "Ask about BTC strategy, settings, or market conditions...",
+      "disclaimer": "AI suggestions are not financial advice. Always verify before executing trades."
+    },
+    "empty": {
+      "title": "Strategy analyst at your service",
+      "description": "Ask about market conditions, strategy settings, backtests, or your paper trading status. The agent pulls live data to give you specific, actionable analysis."
+    },
+    "messages": {
+      "working": "Working..."
+    },
+    "tools": {
+      "marketSnapshot": "Market snapshot",
+      "compareStrategies": "Comparing strategies",
+      "strategyEvaluation": "Strategy evaluation",
+      "runningBacktest": "Running backtest",
+      "historicalData": "Historical data",
+      "botStatus": "Bot status"
+    },
+    "suggestedPrompts": {
+      "volatility": "What is the current BTC volatility regime and what grid settings suit it?",
+      "backtest": "Run a backtest on grid bot with 8 grids and 2% spacing over the last 90 days.",
+      "compare": "Compare rebalance vs infinity-grid for current market conditions.",
+      "account": "What is my paper trading account status right now?",
+      "history": "Summarize historical BTC/USDT price data and key support/resistance levels."
+    }
+  },
+  "botControl": {
+    "header": {
+      "eyebrow": "Live NAV",
+      "description": "This view reuses the backtesting chart so the bot control flow stays visually consistent. The curve below is based on executed trades only, so a fresh bot stays flat until the first order actually fills."
+    },
+    "chart": {
+      "start": "Start",
+      "lastTrade": "Last trade",
+      "stopping": "Stopping",
+      "now": "Now",
+      "loading": "Loading NAV chart..."
+    },
+    "panel": {
+      "eyebrow": "Control Panel",
+      "stopRequestedTitle": "Stop requested",
+      "manageTitle": "Manage running bot",
+      "stoppedTitle": "Bot is no longer running",
+      "description": "Review the bot's latest trading footprint and stop it from the same modal when you need to intervene quickly.",
+      "noTrades": "No executed trades yet. Position value and PnL will appear after the first fill."
+    },
+    "metrics": {
+      "liveNav": "Live NAV",
+      "budget": "Budget",
+      "unrealized": "Unrealized",
+      "started": "Started",
+      "currentEquity": "Current equity",
+      "status": "Status",
+      "executedTrades": "Executed trades",
+      "lastHeartbeat": "Last heartbeat",
+      "lastTrade": "Last trade",
+      "crashReason": "Crash reason",
+      "noCrashReason": "No crash reason was recorded for this run."
+    },
+    "status": {
+      "stopping": "Stopping after worker acknowledgement",
+      "running": "Running",
+      "crashed": "Crashed",
+      "stopped": "Stopped"
+    },
+    "actions": {
+      "closeControls": "Close bot controls",
+      "sendingStop": "Sending stop...",
+      "stopRequested": "Stop requested",
+      "stopBot": "Stop bot"
+    }
   }
 }
